@@ -2,7 +2,7 @@
   "name": "@grosslytics/tracker",
   "version": "1.0.0",
   "description": "Lightweight, privacy-first browser analytics and revenue attribution tracker for Grosslytics.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "repository": {
     "type": "git",
