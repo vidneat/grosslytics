@@ -26,6 +26,7 @@ if (sid && !w.__glc && !navigator.webdriver) {
 		const el = e.target as Element;
 		const vid = get(() => localStorage, 'gl_vid');
 		if (!el?.closest || !vid) return; // g.js not loaded: nothing to attach clicks to
+		if (d.designMode === 'on' || e.composedPath().some((node) => node instanceof Element && node.matches('[contenteditable], [data-gl-private]'))) return;
 		const hit = el.closest('a,button,input,select,textarea,label,summary,[role=button],[onclick],[data-gl-goal],[tabindex]');
 		const tgt = hit || el;
 		const now = Date.now();
@@ -35,10 +36,10 @@ if (sid && !w.__glc && !navigator.webdriver) {
 		if (n !== 1 && n !== 3) return; // the first click, and once more when it turns into a rage click
 		const field = /^(INPUT|TEXTAREA|SELECT)$/.test(tgt.tagName);
 		const a = (k: string) => tgt.getAttribute(k);
-		const label = (a('aria-label') || a('data-gl-goal') || (field ? a('name') || a('placeholder') || a('type') : (tgt as HTMLElement).innerText) || tgt.id || tgt.tagName.toLowerCase())
+		const label = (a('aria-label') || a('data-gl-goal') || (field ? a('name') || a('placeholder') || a('type') : '') || tgt.id)
 			.replace(/\s+/g, ' ')
 			.trim()
-			.slice(0, 60);
+			.slice(0, 60) || tgt.tagName.toLowerCase();
 		const src = get(() => sessionStorage, 'gl_s') || 'Direct (Typed/Bookmark)'; // the visit's source, kept by g.js
 		const meta = JSON.stringify({ el: label, dead: hit || getComputedStyle(el).cursor === 'pointer' ? 0 : 1, rage: n === 3 ? 1 : 0 });
 		fetch(api, {

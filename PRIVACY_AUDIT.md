@@ -42,7 +42,8 @@ Before any event is serialized or sent:
 
 `c.js` is never loaded unless you explicitly add its `<script>` tag. When enabled:
 
-- For `<input>`, `<textarea>`, and `<select>` elements, it **never** reads `.value` or typed text — only static attributes (`aria-label`, `data-gl-goal`, `name`, `placeholder`, `type`, `id`, or tag name).
+- Ignores clicks when `document.designMode === 'on'` or inside `[contenteditable]` or `[data-gl-private]` subtrees.
+- Never reads visible `.innerText` or typed text (`.value`) on any element — it uses only explicit static attributes (`aria-label`, `data-gl-goal`, `name`, `placeholder`, `type` on form fields, or `id`), falling back to the lowercase tag name.
 - Labels are whitespace-normalized and truncated to 60 characters.
 - Only fires on the 1st click and (if repeated 3 times within 700 ms) the 3rd click (`rage: 1`).
 

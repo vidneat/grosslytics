@@ -1,0 +1,64 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+
+class ClickElement {
+	constructor(
+		readonly tagName: string,
+		readonly attributes: Record<string, string> = {},
+		readonly parent?: ClickElement,
+	) {}
+
+	get id() { return this.attributes.id || ''; }
+	get innerText(): string { throw new Error('The click tracker must never read visible text'); }
+	getAttribute(name: string) { return this.attributes[name] ?? null; }
+	matches(selector: string) {
+		return selector.split(',').some((part) => {
+			const rule = part.trim();
+			return rule.startsWith('[')
+				? Object.hasOwn(this.attributes, rule.slice(1, -1))
+				: this.tagName.toLowerCase() === rule;
+		});
+	}
+	closest(selector: string): ClickElement | undefined {
+		return this.matches(selector) ? this : this.parent?.closest(selector);
+	}
+}
+
+test('served click tracker skips editable and private regions and uses explicit labels', () => {
+	const sent: { el: string; dead: number; rage: number }[] = [];
+	let click: (event: { target: ClickElement; composedPath: () => ClickElement[] }) => void;
+	const globals = {
+		window: {},
+		document: {
+			currentScript: new ClickElement('SCRIPT', { 'data-site-id': 'site', 'data-api': 'https://analytics.example.test/api/event' }),
+			addEventListener: (_: string, listener: typeof click) => { click = listener; },
+		},
+		navigator: {},
+		localStorage: { getItem: () => 'visitor' },
+		sessionStorage: { getItem: () => null },
+		location: { pathname: '/pricing' },
+		Element: ClickElement,
+		getComputedStyle: () => ({ cursor: 'auto' }),
+		fetch: (_: string, options: { body: string }) => {
+			sent.push(JSON.parse(JSON.parse(options.body).meta));
+			return Promise.resolve();
+		},
+	};
+	const script = readFileSync(new URL('../dist/c.js', import.meta.url), 'utf8');
+	new Function(...Object.keys(globals), script)(...Object.values(globals));
+
+	const button = new ClickElement('BUTTON', { 'aria-label': ' Compare plans ' });
+	const editor = new ClickElement('DIV', { contenteditable: 'true' });
+	const span = new ClickElement('SPAN', {}, editor);
+	const privateSection = new ClickElement('DIV', { 'data-gl-private': '' });
+	const hiddenButton = new ClickElement('BUTTON', { 'aria-label': 'Private label' }, privateSection);
+	const unlabeled = new ClickElement('BUTTON');
+	click!({ target: span, composedPath: () => [span, editor] });
+	click!({ target: hiddenButton, composedPath: () => [hiddenButton, privateSection] });
+	click!({ target: button, composedPath: () => [button] });
+	click!({ target: unlabeled, composedPath: () => [unlabeled] });
+	expect(sent).toEqual([
+		{ el: 'Compare plans', dead: 0, rage: 0 },
+		{ el: 'button', dead: 0, rage: 0 },
+	]);
+});
