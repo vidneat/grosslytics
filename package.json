@@ -1,24 +1,39 @@
 {
-  "name": "@grosslytics/tracker",
-  "version": "1.0.0",
-  "description": "Lightweight, privacy-first browser analytics and revenue attribution tracker for Grosslytics.",
+  "name": "grosslytics",
+  "private": true,
   "license": "AGPL-3.0-only",
-  "type": "module",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/vidneat/grosslytics.git"
+  "packageManager": "bun@1.4.2",
+  "engines": {
+    "node": ">=22.23.4"
   },
-  "homepage": "https://grosslytics.com",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "build": "bun run build.ts",
-    "test": "bun run build && bun test",
-    "typecheck": "tsc --noEmit",
-    "clean": "rm -rf dist"
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "test": "bun test packages apps",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "typecheck": "turbo typecheck",
+    "clean": "turbo clean && rm -rf node_modules",
+    "dev:api": "wrangler dev --port 8787",
+    "dev:web": "bun run --cwd apps/web dev",
+    "dev:test-site": "python3 -m http.server 3000 --directory examples/test-site",
+    "db:migrate:local": "bun scripts/db.ts migrate",
+    "db:seed:local": "bun scripts/db.ts seed",
+    "db:migrate:remote": "bun scripts/db.ts migrate-remote",
+    "setup": "bun scripts/release.ts --keep-env && bun run --cwd packages/cli build && node packages/cli/dist/index.js install --bundle .release/grosslytics.tgz"
+  },
+  "overrides": {
+    "esbuild": "0.28.2"
   },
   "devDependencies": {
-    "@types/bun": "latest",
-    "esbuild": "^0.28.2",
-    "terser": "^5.51.2",
-    "typescript": "^5.7.0"
+    "@biomejs/biome": "^1.9.0",
+    "turbo": "^2.4.0",
+    "typescript": "^5.7.0",
+    "wrangler": "^4.0.0"
   }
 }

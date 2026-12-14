@@ -44,7 +44,7 @@ test('served click tracker skips editable and private regions and uses explicit 
 			return Promise.resolve();
 		},
 	};
-	const script = readFileSync(new URL('../dist/c.js', import.meta.url), 'utf8');
+	const script = readFileSync(new URL('../../../apps/web/public/c.js', import.meta.url), 'utf8');
 	new Function(...Object.keys(globals), script)(...Object.values(globals));
 
 	const button = new ClickElement('BUTTON', { 'aria-label': ' Compare plans ' });

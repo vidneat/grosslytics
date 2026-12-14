@@ -1,4 +1,13 @@
 node_modules/
 dist/
-.DS_Store
+.astro/
+.wrangler/
+.turbo/
 *.tsbuildinfo
+.env
+.env.local
+.env.*.local
+.dev.vars
+.release/
+grosslytics-install/
+.DS_Store

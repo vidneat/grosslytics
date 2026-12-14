@@ -1,0 +1,273 @@
+---
+import Page from '../../layouts/Page.astro';
+import DashboardIsland from '../../components/dashboard/DashboardIsland.tsx';
+import { readPublicRevenue, type PublicRevenue } from '@grosslytics/shared/dashboard';
+import { formatMoney } from '@grosslytics/shared/money';
+import { buildDemo } from '../../components/dashboard/demo';
+import { describeChannel, keepRatePct, summarizeAiSearch } from '../../components/dashboard/attribution-story';
+
+export const prerender = false;
+
+const rawDomain = (Astro.params.domain || '').trim().toLowerCase();
+const isDemo = rawDomain === 'demo';
+const validDomain = /^(?=.{1,253}$)(localhost|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,})$/.test(rawDomain);
+
+let publicRevenue: PublicRevenue | null = null;
+if (!isDemo && validDomain) {
+	const api = import.meta.env.PUBLIC_API_URL || (import.meta.env.DEV ? 'http://localhost:8787' : Astro.url.origin);
+	try {
+		const res = await fetch(`${api}/api/share/${encodeURIComponent(rawDomain)}`, {
+			signal: AbortSignal.timeout(3000),
+		});
+		if (res.ok) publicRevenue = readPublicRevenue(await res.json());
+	} catch {
+		// The upstream public page is unavailable.
+	}
+}
+if (!isDemo) Astro.response.headers.set('Cache-Control', 'no-store');
+if (!isDemo && !publicRevenue) Astro.response.status = 404;
+
+const shareData = isDemo ? buildDemo('30d', 'first', 'net', []) : null;
+const publicNet = publicRevenue && publicRevenue.netRevenue !== null
+	? formatMoney(publicRevenue.netRevenue, publicRevenue.currency)
+	: null;
+const publicMonth = publicRevenue && new Date(publicRevenue.month + '-01T00:00:00Z').toLocaleDateString('en-US', {
+	month: 'long', year: 'numeric', timeZone: 'UTC',
+});
+
+const displayDomain = isDemo ? 'acme.io' : rawDomain;
+const badgeSlug = isDemo ? 'demo' : rawDomain;
+const badgePath = `/badge/${encodeURIComponent(badgeSlug)}.svg`;
+const net30d = shareData ? formatMoney(shareData.totals.revenue, shareData.currency) : '';
+const gross30d = shareData ? formatMoney(shareData.totals.gross, shareData.currency) : '';
+const keepPct = shareData ? keepRatePct(shareData.totals.gross, shareData.totals.revenue) : null;
+const sales30d = shareData ? shareData.totals.sales.toLocaleString('en-US') : '0';
+const visitors30d = shareData ? shareData.totals.visitors.toLocaleString('en-US') : '0';
+const rpv30d = shareData ? formatMoney(shareData.totals.revenue / Math.max(1, shareData.totals.visitors), shareData.currency, 2) : '$0.00';
+
+const topChannel = shareData
+	? [...shareData.sources].filter((s) => s.revenue > 0).sort((a, b) => b.revenue - a.revenue)[0] ?? null
+	: null;
+const topChannelMeta = topChannel ? describeChannel(topChannel.key, topChannel.cat) : null;
+const topChannelAmount = topChannel && shareData ? formatMoney(topChannel.revenue, shareData.currency) : '';
+
+const aiSummary = shareData ? summarizeAiSearch(shareData) : null;
+const aiAmount = aiSummary && shareData ? formatMoney(aiSummary.revenue, shareData.currency) : '';
+---
+
+{isDemo || publicRevenue ? (
+	<Page
+		title={isDemo ? 'Sample Public Revenue Dashboard — Grosslytics' : `${displayDomain} — Public Revenue Ledger on Grosslytics`}
+		description={
+			isDemo
+				? `Explore a sample public revenue-attribution ledger (${net30d} 30-day net revenue, channel attribution, and AI search breakdown) on Grosslytics.`
+				: `Monthly owner-reported net revenue shared by ${displayDomain} on Grosslytics.`
+		}
+		noindex
+	>
+		<main class="bg-canvas px-5 pt-10 pb-24 sm:pt-14">
+			<div class="mx-auto max-w-[1180px]">
+				{/* Editorial Financial Ledger Masthead */}
+				<header class="ledger-panel relative mb-6 overflow-hidden">
+					<span class="block h-[3px] w-full bg-accent" aria-hidden="true"></span>
+
+					<div class="px-6 pt-5 pb-6 sm:px-8">
+						{/* Ledger source and sharing controls */}
+						<div class="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+							<div class="flex flex-wrap items-center gap-2.5">
+								<span class="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-medium text-accent">
+									<span class="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true"></span>
+									{isDemo ? 'SAMPLE PUBLIC LEDGER' : 'OWNER-REPORTED REVENUE'}
+								</span>
+								<span class="font-mono text-[11px] uppercase tracking-[0.06em] text-ink-3">
+									{isDemo ? 'Fictional SaaS dataset · 30d net' : 'Monthly summary'}
+								</span>
+							</div>
+
+							<div class="flex flex-wrap items-center gap-2">
+								{isDemo && (
+									<button
+										type="button"
+										class="btn btn-primary !rounded-[9px] !px-3.5 !py-1.5 !text-[12.5px]"
+										data-open-share-studio
+									>
+										<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+										Share chart card
+									</button>
+									)}
+									<button
+										type="button"
+										class="btn-ledger inline-flex items-center gap-1.5 !py-1.5 !text-[12.5px]"
+										data-copy-page-url
+									>
+										Copy link
+									</button>
+								</div>
+							</div>
+
+						{/* Domain + Live Badge */}
+						<div class="mt-5 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+							<div>
+								<h1 class="font-editorial page-title text-ink">
+									{displayDomain}
+								</h1>
+								<p class="mt-2.5 max-w-2xl text-[15px] leading-relaxed text-ink-2">
+									{isDemo ? (
+										<>
+											Public revenue-attribution ledger preview. Switch ranges, models, or click any channel to filter — then export a Retina chart card for X or LinkedIn.
+										</>
+									) : (
+										<>
+											Open revenue ledger shared by the owner of <strong class="font-semibold text-ink">{displayDomain}</strong>. The page shows rounded net revenue for the last completed calendar month when at least five distinct buyers can be counted.
+										</>
+									)}
+								</p>
+							</div>
+
+							<div class="flex flex-wrap items-center gap-2.5 rounded-[10px] border border-line bg-band/70 px-3 py-2">
+								<img
+									src={`${badgePath}?v=6`}
+									alt={`${isDemo ? 'Sample' : 'Owner-reported monthly'} net revenue badge for ${displayDomain}`}
+									height="32"
+									class="only-light h-8 w-auto"
+								/>
+								<img
+									src={`${badgePath}?v=6&theme=dark`}
+									alt={`${isDemo ? 'Sample' : 'Owner-reported monthly'} net revenue badge for ${displayDomain}`}
+									height="32"
+									class="only-dark h-8 w-auto"
+								/>
+								<button
+									type="button"
+									class="btn-ledger !px-2.5 !py-1 !text-[12px]"
+									data-copy-badge={`<a href="https://grosslytics.com/share/${encodeURIComponent(badgeSlug)}" target="_blank" rel="noopener"><img src="https://grosslytics.com${badgePath}" alt="${isDemo ? 'Sample' : 'Owner-reported'} net revenue for ${displayDomain} on Grosslytics" height="32"/></a>`}
+								>
+									Copy badge
+								</button>
+							</div>
+						</div>
+
+						{/* SSR ledger snapshot */}
+						{isDemo ? (
+							<dl class="tnum mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-[10px] border border-line bg-line sm:grid-cols-4">
+								<div class="bg-band/45 px-4 py-3.5">
+									<dt class="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-3">30-day net revenue</dt>
+									<dd class="mt-1 flex items-baseline gap-2">
+										<span class="font-editorial text-[26px] font-semibold leading-none text-accent">{net30d}</span>
+										{keepPct !== null && <span class="font-mono text-[11px] text-ink-3">{keepPct.toFixed(1)}% kept</span>}
+									</dd>
+									<dd class="mt-1 font-mono text-[11px] text-ink-3">from {gross30d} gross</dd>
+								</div>
+
+								<div class="bg-band/45 px-4 py-3.5">
+									<dt class="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-3">Top channel</dt>
+									<dd class="mt-1 truncate text-[18px] font-semibold leading-snug text-ink">
+										{topChannelMeta ? topChannelMeta.name : '—'}
+									</dd>
+									<dd class="mt-1 font-mono text-[11px] text-ink-3">
+										{topChannel ? `${topChannelAmount} net · ${Math.round(topChannel.sales)} sales` : 'No attributed sales yet'}
+									</dd>
+								</div>
+
+								<div class="bg-band/45 px-4 py-3.5">
+									<dt class="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-3">AI search attribution</dt>
+									<dd class="mt-1 flex items-baseline gap-2">
+										<span class="text-[18px] font-semibold leading-snug text-ink">{aiSummary ? aiAmount : '—'}</span>
+										{aiSummary && <span class="font-mono text-[11px] text-accent">{aiSummary.revenueSharePct.toFixed(0)}% of net</span>}
+									</dd>
+									<dd class="mt-1 font-mono text-[11px] text-ink-3">
+										{aiSummary ? `${aiSummary.sales} sales across ${aiSummary.sources.length} AI ${aiSummary.sources.length === 1 ? 'engine' : 'engines'}` : 'ChatGPT, Perplexity, Claude'}
+									</dd>
+								</div>
+
+								<div class="bg-band/45 px-4 py-3.5">
+									<dt class="font-mono text-[10.5px] uppercase tracking-[0.06em] text-ink-3">Reported sales</dt>
+									<dd class="mt-1 text-[18px] font-semibold leading-snug text-ink">{sales30d}</dd>
+									<dd class="mt-1 font-mono text-[11px] text-ink-3">{visitors30d} visitors · {rpv30d}/vis</dd>
+								</div>
+							</dl>
+						) : (
+							<dl class="mt-6 rounded-[10px] border border-line bg-band/45 px-4 py-3.5">
+								<dt class="font-mono text-[11px] text-ink-3">{publicMonth} net revenue</dt>
+								<dd class="mt-1 text-ink">
+									{publicNet === null ? 'No public total for this month' : (
+										<span class="font-editorial text-[26px] font-semibold text-accent">About {publicNet}</span>
+									)}
+								</dd>
+							</dl>
+						)}
+					</div>
+				</header>
+
+				{isDemo && <DashboardIsland client:only="react" source="demo" site={displayDomain} publicDemo />}
+
+				{/* Subtle Grosslytics viral growth footer */}
+				<aside class="ledger-panel mt-10 flex flex-col items-start justify-between gap-4 px-6 py-5 sm:flex-row sm:items-center">
+					<div class="flex items-start gap-3">
+						<svg width="24" height="24" viewBox="0 0 20 20" aria-hidden="true" class="mt-0.5 shrink-0">
+							<rect x="2" y="4.5" width="16" height="4.5" rx="1.5" fill="currentColor" opacity="0.24"></rect>
+							<rect x="2" y="11" width="11" height="4.5" rx="1.5" fill="var(--accent)"></rect>
+						</svg>
+						<div>
+							<p class="font-editorial text-[20px] font-semibold leading-snug text-ink">
+								Publish your own revenue-attribution ledger.
+							</p>
+							<p class="mt-0.5 text-[13.5px] text-ink-2">
+								Connect Stripe, Paddle, Polar, or Razorpay via signed webhooks. Open-source and free on your own Cloudflare.
+							</p>
+						</div>
+					</div>
+					<div class="flex shrink-0 flex-wrap items-center gap-2.5">
+						<a href="/start/" class="btn btn-primary !rounded-[9px]">Track your startup</a>
+						<a href="/app/demo" class="btn-ledger">Full workspace demo</a>
+					</div>
+				</aside>
+			</div>
+		</main>
+
+		<!-- Safe DOM actions: untrusted `domain` never reaches inline JS -->
+		<script>
+			import { copyText } from '../../lib/clipboard';
+
+			for (const b of document.querySelectorAll<HTMLButtonElement>('[data-copy-badge]')) {
+				b.addEventListener('click', async () => {
+					if (!(await copyText(b.dataset.copyBadge || ''))) return;
+					b.textContent = 'Copied';
+					setTimeout(() => (b.textContent = 'Copy badge'), 1600);
+				});
+			}
+
+			for (const b of document.querySelectorAll<HTMLButtonElement>('[data-copy-page-url]')) {
+				b.addEventListener('click', async () => {
+					if (!(await copyText(location.href))) return;
+					b.textContent = 'Link copied';
+					setTimeout(() => (b.textContent = 'Copy link'), 1600);
+				});
+			}
+
+			for (const b of document.querySelectorAll<HTMLButtonElement>('[data-open-share-studio]')) {
+				b.addEventListener('click', () => {
+					window.dispatchEvent(new CustomEvent('grosslytics:open-share-studio'));
+				});
+			}
+		</script>
+	</Page>
+) : (
+	<Page
+		title="Public revenue page not found — Grosslytics"
+		description="This domain does not have a public revenue page enabled on Grosslytics."
+		noindex
+	>
+		<main class="mx-auto max-w-[640px] px-5 pt-20 pb-28 text-center">
+			<p class="eyebrow mb-3">404</p>
+			<h1 class="font-editorial page-title">No public revenue page.</h1>
+			<p class="mt-4 text-[16px] leading-relaxed text-ink-2">
+				This domain has not enabled public revenue sharing on Grosslytics, or the address does not exist.
+			</p>
+			<div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+				<a href="/share/demo" class="btn btn-primary">View sample public ledger</a>
+				<a href="/start/" class="btn-ledger">Track your startup free</a>
+			</div>
+		</main>
+	</Page>
+)}

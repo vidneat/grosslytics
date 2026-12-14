@@ -1,0 +1,34 @@
+/** Stripe records amounts and fees in minor units. A settlement fee can only be used in the site's currency. */
+export function stripeFee(balance: any, currency: string): number | null {
+	return balance?.currency === currency && Number.isSafeInteger(balance.fee) ? balance.fee : null;
+}
+
+export const stripeId = (value: any): string => typeof value === 'string' ? value : typeof value?.id === 'string' ? value.id : '';
+
+export async function saveStripeActivity(db: D1Database, siteId: string, kind: 'charge' | 'refund' | 'snapshot', obj: any, observedAt: number) {
+	const id = stripeId(obj);
+	const charge = kind === 'refund' ? stripeId(obj.charge) : id;
+	const reference = stripeId(obj.payment_intent) || charge;
+	const currency = obj.currency?.toLowerCase?.();
+	const amount = kind === 'charge' ? obj.amount_captured : kind === 'snapshot' ? obj.amount_refunded : obj.status === 'succeeded' ? obj.amount : 0;
+	if (!id || !reference || typeof currency !== 'string' || !/^[a-z]{3}$/.test(currency)
+		|| !Number.isSafeInteger(amount) || amount < 0 || !Number.isSafeInteger(obj.created)
+		|| (kind === 'charge' && (!obj.paid || !obj.captured))
+		|| (kind === 'refund' && !['succeeded', 'pending', 'failed', 'canceled', 'requires_action'].includes(obj.status))) return false;
+
+	await db.prepare(
+		`INSERT INTO stripe_activity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (site_id, stripe_id, kind) DO UPDATE SET
+		   reference_id = excluded.reference_id, charge_id = excluded.charge_id, amount_cents = excluded.amount_cents,
+		   fee_cents = COALESCE(excluded.fee_cents, stripe_activity.fee_cents),
+		   created_at = excluded.created_at, observed_at = excluded.observed_at
+		 WHERE (excluded.observed_at > stripe_activity.observed_at
+		   OR (excluded.observed_at = stripe_activity.observed_at AND (
+		     excluded.amount_cents = stripe_activity.amount_cents
+		     OR (excluded.kind = 'snapshot' AND excluded.amount_cents > stripe_activity.amount_cents)
+		   )))`,
+	).bind(siteId, id, reference, charge, currency, kind, amount, stripeFee(obj.balance_transaction, currency), kind === 'snapshot' ? observedAt : obj.created,
+		observedAt * 10 + (kind !== 'refund' ? 0 : obj.status === 'succeeded' ? 1 : ['failed', 'canceled'].includes(obj.status) ? 2 : 0),
+	).run();
+	return true;
+}

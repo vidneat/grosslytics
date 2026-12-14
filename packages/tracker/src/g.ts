@@ -1,4 +1,4 @@
-import { analyticsPath, referrerHost } from './privacy';
+import { analyticsPath, referrerHost } from '@grosslytics/shared/privacy';
 
 const w = window as any;
 const d = document;

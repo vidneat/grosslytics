@@ -1,0 +1,62 @@
+User-agent: *
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+# AI Search & Indexer Agents
+User-agent: Googlebot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: GPTBot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: OAI-SearchBot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: ClaudeBot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: Claude-SearchBot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: Claude-User
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+User-agent: Perplexity-User
+Allow: /
+Allow: /app/demo
+Disallow: /app/
+Disallow: /api/
+
+Sitemap: https://grosslytics.com/sitemap-index.xml

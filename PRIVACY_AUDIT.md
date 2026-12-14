@@ -1,6 +1,6 @@
 # Privacy Audit — Grosslytics Tracker
 
-This document provides a line-by-line audit of everything [`src/g.ts`](./src/g.ts), [`src/c.ts`](./src/c.ts), and [`src/privacy.ts`](./src/privacy.ts) read, store, and transmit in a visitor's browser.
+This document provides a line-by-line audit of everything [`packages/tracker/src/g.ts`](./packages/tracker/src/g.ts), [`packages/tracker/src/c.ts`](./packages/tracker/src/c.ts), and [`packages/shared/src/privacy.ts`](./packages/shared/src/privacy.ts) read, store, and transmit in a visitor's browser.
 
 ## 1. Cookies & Fingerprinting
 
@@ -18,7 +18,7 @@ Only three keys are stored, strictly in first-party Web Storage (with graceful f
 | `sessionStorage` | `gl_ses` | 128-bit random ID (`crypto.getRandomValues`) | Groups pageviews within a single tab session |
 | `sessionStorage` | `gl_s` | Resolved source string (e.g. `chatgpt.com (AI)`) | Preserves the entry source during internal navigation so your own domain never overwrites attribution |
 
-## 3. Client-Side PII Redaction ([`src/privacy.ts`](./src/privacy.ts))
+## 3. Client-Side PII Redaction ([`packages/shared/src/privacy.ts`](./packages/shared/src/privacy.ts))
 
 Before any event is serialized or sent:
 
@@ -28,7 +28,7 @@ Before any event is serialized or sent:
 4. **UUIDs & long tokens redacted:** Any UUID or 24+ character alphanumeric/underscore token in a path segment is replaced with `/:redacted`.
 5. **Referrer paths stripped:** `referrerHost()` parses `document.referrer` and keeps only the `hostname` for `http:`/`https:` URLs (rejecting `javascript:` or non-HTTP schemes, and dropping all referrer paths/queries).
 
-## 4. Checkout Link Decoration ([`src/g.ts`](./src/g.ts))
+## 4. Checkout Link Decoration ([`packages/tracker/src/g.ts`](./packages/tracker/src/g.ts))
 
 `g.js` appends the anonymous `vid` **only** to `https:` links whose exact hostname matches one of five checkout providers, and **never** overwrites an existing parameter:
 
@@ -38,7 +38,7 @@ Before any event is serialized or sent:
 - `*.lemonsqueezy.com` → `checkout[custom][visitor_id]`
 - `gumroad.com`, `*.gumroad.com` → `visitor_id`
 
-## 5. Opt-In Click Map ([`src/c.ts`](./src/c.ts))
+## 5. Opt-In Click Map ([`packages/tracker/src/c.ts`](./packages/tracker/src/c.ts))
 
 `c.js` is never loaded unless you explicitly add its `<script>` tag. When enabled:
 

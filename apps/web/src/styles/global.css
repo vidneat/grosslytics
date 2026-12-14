@@ -1,0 +1,279 @@
+@import "tailwindcss";
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+@import "@fontsource/ibm-plex-sans/latin-700.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+
+/*
+ * Grosslytics Editorial Financial Ledger design tokens.
+ * Warm archival paper by default; deep espresso ink when <html data-theme="dark">.
+ * All neutrals carry a subtle warm paper hue; Minted Brass marks net kept revenue and copper marks fees/spend.
+ */
+@theme inline {
+	--font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	--font-display: "Newsreader Variable", Georgia, "Times New Roman", serif;
+	--font-editorial: "Newsreader Variable", Georgia, "Times New Roman", serif;
+	--font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+
+	--color-canvas: var(--canvas);
+	--color-band: var(--band);
+	--color-card: var(--card);
+	--color-ink: var(--ink);
+	--color-ink-2: var(--ink-2);
+	--color-ink-3: var(--ink-3);
+	--color-line: var(--line);
+	--color-line-strong: var(--line-strong);
+	--color-accent: var(--accent);
+	--color-accent-hover: var(--accent-hover);
+	--color-accent-soft: var(--accent-soft);
+	--color-on-accent: var(--on-accent);
+	--color-net: var(--net);
+	--color-fee: var(--fee);
+	--color-gross-bar: var(--gross-bar);
+	--color-thumb: var(--thumb);
+	--color-up: var(--up);
+	--color-down: var(--down);
+}
+
+@theme {
+	--text-hero: clamp(2.75rem, 1.8rem + 4.8vw, 5rem);
+	--text-title: clamp(2.25rem, 1.75rem + 2.4vw, 3.5rem);
+	--text-section: clamp(1.875rem, 1.45rem + 1.8vw, 2.75rem);
+	--text-reading: 1.125rem;
+}
+
+:root {
+	color-scheme: light;
+	--canvas: oklch(98.2% 0.008 82);
+	--band: oklch(95.2% 0.011 80);
+	--card: oklch(99.5% 0.004 82);
+	--ink: oklch(19% 0.015 65);
+	--ink-2: oklch(42% 0.014 68);
+	--ink-3: oklch(51% 0.012 70); /* >= 5.0:1 on card/canvas */
+	--line: oklch(22% 0.014 68 / 0.11);
+	--line-strong: oklch(22% 0.014 68 / 0.22);
+	--accent: #80600f; /* Minted Brass */
+	--accent-hover: #694d0c;
+	--accent-soft: #f3ead4;
+	--on-accent: oklch(99% 0.004 82);
+	--net: var(--accent);
+	--fee: oklch(58% 0.155 46); /* burnt copper */
+	--gross-bar: oklch(25% 0.012 68 / 0.17);
+	--thumb: oklch(99.6% 0.003 82);
+	--up: oklch(45% 0.12 156);
+	--down: oklch(49% 0.165 26);
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--canvas: oklch(15.5% 0.01 65);
+	--band: oklch(19% 0.011 65);
+	--card: oklch(22% 0.011 65);
+	--ink: oklch(94.5% 0.008 82);
+	--ink-2: oklch(76% 0.01 75);
+	--ink-3: oklch(64% 0.01 72); /* >= 4.8:1 on card */
+	--line: oklch(94% 0.008 82 / 0.11);
+	--line-strong: oklch(94% 0.008 82 / 0.22);
+	--accent: #e6c568; /* Minted Brass on espresso */
+	--accent-hover: #f2d688;
+	--accent-soft: #39301c;
+	--on-accent: #1d170b;
+	--net: var(--accent);
+	--fee: oklch(73% 0.145 50);
+	--gross-bar: oklch(94% 0.008 82 / 0.16);
+	--thumb: oklch(28% 0.012 65);
+	--up: oklch(74% 0.14 156);
+	--down: oklch(68% 0.16 25);
+}
+
+@layer base {
+	html {
+		-webkit-font-smoothing: antialiased;
+		text-rendering: optimizeLegibility;
+	}
+	body {
+		font-family: var(--font-sans);
+		background: var(--canvas);
+		color: var(--ink);
+		font-size: 1rem;
+		line-height: 1.5;
+		letter-spacing: normal;
+	}
+	:root[data-theme='dark'] body {
+		line-height: 1.55;
+	}
+	h1, h2 {
+		font-family: var(--font-editorial);
+		font-optical-sizing: auto;
+		text-wrap: balance;
+	}
+	h3 {
+		text-wrap: balance;
+	}
+	::selection {
+		background: color-mix(in srgb, var(--accent) 24%, transparent);
+	}
+	:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+		border-radius: 6px;
+	}
+}
+
+@layer components {
+	.page-title, .section-title {
+		font-weight: 500;
+		letter-spacing: -0.025em;
+		line-height: 1.1;
+	}
+	.page-title { font-size: var(--text-title); }
+	.section-title { font-size: var(--text-section); }
+
+	/* Buttons: crisp editorial pills & hairline utility buttons */
+	.btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.4rem;
+		border-radius: 980px;
+		padding: 0.5625rem 1.15rem;
+		font-size: 0.9375rem;
+		font-weight: 500;
+		letter-spacing: -0.005em;
+		transition: background-color 0.18s ease-out, color 0.18s ease-out, border-color 0.18s ease-out, transform 0.14s ease-out;
+	}
+	.btn:active {
+		transform: translateY(0.5px);
+	}
+	.btn-primary {
+		background: var(--accent);
+		color: var(--on-accent);
+	}
+	.btn-primary:hover {
+		background: var(--accent-hover);
+	}
+	.btn-ledger {
+		border-radius: 10px;
+		background: var(--card);
+		color: var(--ink);
+		border: 1px solid var(--line-strong);
+		padding: 0.4375rem 0.875rem;
+		font-size: 0.875rem;
+		font-weight: 500;
+	}
+	.btn-ledger:hover {
+		background: var(--band);
+	}
+	.btn-quiet {
+		color: var(--accent);
+	}
+	.btn-quiet:hover {
+		text-decoration: underline;
+	}
+
+	/* Segmented ledger control */
+	.seg {
+		display: inline-flex;
+		padding: 2px;
+		border-radius: 9px;
+		background: var(--band);
+		box-shadow: inset 0 0 0 1px var(--line);
+	}
+	.seg button {
+		padding: 0.25rem 0.7rem;
+		border-radius: 7px;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		color: var(--ink-2);
+		transition: background-color 0.15s ease-out, color 0.15s ease-out;
+	}
+	.seg button:hover {
+		color: var(--ink);
+	}
+	.seg button[aria-pressed="true"] {
+		background: var(--thumb);
+		color: var(--ink);
+		box-shadow: 0 1px 2px oklch(15% 0.01 65 / 0.12), 0 0 0 1px var(--line);
+	}
+
+	.eyebrow {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 500;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--ink-3);
+	}
+
+	.ledger-stamp {
+		font-family: var(--font-mono);
+		font-size: 0.75rem;
+		font-weight: 500;
+		letter-spacing: 0.06em;
+		text-transform: uppercase;
+	}
+
+	.ledger-panel {
+		background: var(--card);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+	}
+
+	.ledger-rule {
+		border-color: var(--line);
+	}
+
+	.font-editorial {
+		font-family: var(--font-editorial);
+		font-optical-sizing: auto;
+	}
+
+	/* Header theme toggle & theme-matched badges */
+	.theme-sun,
+	.only-dark {
+		display: none;
+	}
+	:root[data-theme='dark'] .theme-sun,
+	:root[data-theme='dark'] .only-dark {
+		display: block;
+	}
+	:root[data-theme='dark'] .theme-moon,
+	:root[data-theme='dark'] .only-light {
+		display: none;
+	}
+	.tnum {
+		font-variant-numeric: tabular-nums;
+	}
+
+	/* Long-form article text (compare pages) */
+	.prose-g p {
+		color: var(--ink-2);
+		margin-top: 1rem;
+	}
+	.prose-g strong {
+		color: var(--ink);
+		font-weight: 600;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation: none !important;
+		transition: none !important;
+	}
+}
+
+@keyframes fadein {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}

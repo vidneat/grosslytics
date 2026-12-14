@@ -1,0 +1,49 @@
+---
+import Page from '../../layouts/Page.astro';
+import DashboardIsland from '../../components/dashboard/DashboardIsland.tsx';
+
+export const prerender = false;
+
+// /app/demo is the full sample workspace; every other /app path is the owner's live dashboard.
+const demo = Astro.params.slug === 'demo';
+const trackApp = demo ? 'demo' : Astro.url.pathname.replace(/\/$/, '') === '/app' && Astro.url.searchParams.has('signup') ? 'signup' : undefined;
+const stripeTotals = [
+	['3 charges', '$27.00'],
+	['1 refund', '−$9.00'],
+	['Stripe fees', '−$1.68'],
+	['After fees', '$16.32'],
+];
+---
+
+<Page title={demo ? 'Grosslytics Demo Workspace' : 'Grosslytics Workspace'} description="Real-time revenue attribution workspace." noindex app trackApp={trackApp}>
+	<main class="min-h-[calc(100vh-3rem)] bg-canvas pb-12">
+		<h1 class="sr-only">{demo ? 'Demo workspace' : 'Workspace'}</h1>
+		{demo && (
+			<section id="stripe-reconciliation" aria-labelledby="stripe-example-title" class="mx-auto max-w-7xl scroll-mt-16 px-5 pt-5">
+				<div class="rounded-xl bg-card px-5 py-4 ring-1 ring-line">
+					<h2 id="stripe-example-title" class="font-semibold">Stripe sandbox reconciliation</h2>
+					<p class="mt-1 text-[13px] text-ink-2">November 6–9, 2026 UTC. Grosslytics matched Stripe’s charge and refund IDs and totals to the cent.</p>
+					<dl class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+						{stripeTotals.map(([label, amount]) => <div><dt class="text-[12px] text-ink-2">{label}</dt><dd class="tnum text-lg font-semibold">{amount}</dd></div>)}
+					</dl>
+					<p class="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
+						<a class="text-accent hover:underline" href="/blog/stripe-revenue-attribution/#verified-stripe-sandbox-example">See how the totals were checked</a>
+						<a class="text-accent hover:underline" href="/start/?plan=self&amp;gateway=stripe#payments">Connect Stripe</a>
+					</p>
+				</div>
+				<p class="mt-4 text-[13px] text-ink-2">The interactive dashboard below uses sample data.</p>
+			</section>
+		)}
+		{demo ? <DashboardIsland client:only="react" source="demo" /> : <DashboardIsland client:only="react" source="api" />}
+		<p class="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 max-w-7xl px-5 text-center text-[13px]">
+			{demo ? (
+				<>
+					<a href="/share/demo" class="text-ink-2 hover:text-ink hover:underline">Preview public revenue page (/share/demo)</a>
+					<a href="/start/?plan=cloud" class="text-accent hover:underline">Get started with Cloud</a>
+				</>
+			) : (
+				<a href="/app/demo" class="text-ink-2 hover:underline">View sample data</a>
+			)}
+		</p>
+	</main>
+</Page>

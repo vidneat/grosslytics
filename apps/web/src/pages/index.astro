@@ -1,0 +1,18 @@
+---
+import Page from '../layouts/Page.astro';
+export const prerender = true;
+---
+
+<Page title="Grosslytics Community Edition" description="Self-hosted revenue analytics on Cloudflare Workers and D1." noindex>
+	<main class="mx-auto max-w-[640px] px-5 pt-20 pb-28 text-center">
+		<p class="eyebrow mb-3">Community Edition (AGPL-3.0)</p>
+		<h1 class="font-editorial page-title">Grosslytics self-hosted analytics.</h1>
+		<p class="mt-4 text-[17px] leading-relaxed text-ink-2">
+			Open your dashboard to add sites, install the 1.8 KB tracker, and connect signed payment webhooks.
+		</p>
+		<div class="mt-8 flex flex-wrap items-center justify-center gap-4">
+			<a href="/app/" class="btn btn-primary">Open dashboard</a>
+			<a href="/app/demo" class="btn-ledger">Explore sample demo</a>
+		</div>
+	</main>
+</Page>

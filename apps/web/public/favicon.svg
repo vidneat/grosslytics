@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 20 20">
+  <!-- Grosslytics mark: a long muted "gross" bar above a shorter brass "net" bar -->
+  <rect width="20" height="20" rx="4.5" fill="#faf7f2"/>
+  <rect x="2" y="4.5" width="16" height="4.5" rx="1.75" fill="#1a1613" fill-opacity="0.24"/>
+  <rect x="2" y="11" width="11" height="4.5" rx="1.75" fill="#80600f"/>
+</svg>

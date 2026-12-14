@@ -1,4 +1,4 @@
-import { analyticsPath } from './privacy';
+import { analyticsPath } from '@grosslytics/shared/privacy';
 
 // Opt-in click map for pricing and checkout pages. Add it after g.js on the pages you want mapped:
 // <script defer src="https://YOUR-HOST/c.js" data-site-id="gl_…"></script>
