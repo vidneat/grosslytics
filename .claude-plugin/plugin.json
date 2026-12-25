@@ -1,0 +1,14 @@
+{
+  "name": "grosslytics",
+  "version": "0.3.0",
+  "description": "Open-source SaaS revenue attribution, true net profit & AI search analytics MCP server.",
+  "author": {
+    "name": "Grosslytics",
+    "url": "https://grosslytics.com"
+  },
+  "homepage": "https://grosslytics.com/docs/#mcp",
+  "repository": "https://github.com/vidneat/grosslytics",
+  "license": "AGPL-3.0-only",
+  "keywords": ["analytics", "revenue-attribution", "stripe", "mcp", "ai-search", "saas"],
+  "mcpServers": "./.mcp.json"
+}

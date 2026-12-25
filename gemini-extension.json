@@ -1,0 +1,10 @@
+{
+  "name": "grosslytics",
+  "version": "0.3.0",
+  "description": "Open-source SaaS revenue attribution, true net profit & AI search analytics MCP server.",
+  "mcpServers": {
+    "grosslytics": {
+      "httpUrl": "https://grosslytics.com/api/mcp"
+    }
+  }
+}

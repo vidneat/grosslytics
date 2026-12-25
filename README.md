@@ -87,6 +87,8 @@ Grosslytics follows an **open-core** model:
 
 ## MCP Server
 
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=grosslytics&config=eyJ1cmwiOiJodHRwczovL2dyb3NzbHl0aWNzLmNvbS9hcGkvbWNwIn0%3D)
+
 Connect Claude Code, Cursor, VS Code, Windsurf, or Codex to query revenue attribution over Streamable HTTP MCP:
 
 ```bash

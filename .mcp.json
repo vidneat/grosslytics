@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "grosslytics": {
+      "type": "http",
+      "url": "https://grosslytics.com/api/mcp"
+    }
+  }
+}
