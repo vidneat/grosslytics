@@ -1,17 +1,19 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 /** Runs the built g.js against a minimal fake browser and records every beacon it sends. */
-function load(search = '', referrer = '', anchors: Array<{ href: string }> = []) {
+function load(search = '', referrer = '', anchors: Array<{ href: string }> = [], opts: { origin?: string; root?: string } = {}) {
 	const sent: any[] = [];
+	const replaced: string[] = [];
 	const handlers: Record<string, () => void> = {};
 	let clock = 0;
 	const store = () => {
 		const m = new Map<string, string>();
 		return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 	};
+	const attrs: Record<string, string> = { 'data-site-id': 's1', 'data-api': 'http://a/api/event', ...(opts.root ? { 'data-root': opts.root } : {}) };
 	const doc: any = {
-		currentScript: { getAttribute: (k: string) => ({ 'data-site-id': 's1', 'data-api': 'http://a/api/event' })[k] ?? null },
+		currentScript: { getAttribute: (k: string) => attrs[k] ?? null },
 		referrer,
 		visibilityState: 'visible',
 		addEventListener: (e: string, f: () => void) => (handlers[e] = f),
@@ -22,20 +24,24 @@ function load(search = '', referrer = '', anchors: Array<{ href: string }> = [])
 		document: doc,
 		navigator: { userAgent: 'Mozilla/5.0' },
 		fetch: (_: string, o: { body: string }) => (sent.push(JSON.parse(o.body)), Promise.resolve()),
-		location: { pathname: '/pricing', search, origin: 'https://acme.io' },
+		location: { pathname: '/pricing', search, origin: opts.origin ?? 'https://acme.io', hash: '' },
 		localStorage: store(),
 		sessionStorage: store(),
 		performance: { now: () => clock },
 		URL,
 		URLSearchParams,
 		crypto,
-		history: { pushState(_s: unknown, _t: string, url: string) { g.location.pathname = url; } },
+		history: {
+			pushState(_s: unknown, _t: string, url: string) { g.location.pathname = url; },
+			replaceState(_s: unknown, _t: string, url: string) { replaced.push(url); },
+		},
 		addEventListener: (e: string, f: () => void) => (handlers[e] = f),
 	};
 	g.window = g;
 	new Function(...Object.keys(g), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(g));
 	return {
 		sent,
+		replaced,
 		g,
 		click: (el: any) => handlers.click!({ target: { closest: () => ({ dataset: {}, className: '', ...el }) } } as any),
 		wait: (sec: number) => (clock += sec * 1000),
@@ -102,7 +108,6 @@ test('checkout links use gateway-specific parameters and preserve an existing re
 		'https://buy.polar.sh/polar_cl_test',
 		'https://buy.polar.sh/polar_cl_test?reference_id=existing',
 		'https://buy.stripe.com/test_1',
-		'https://shop.lemonsqueezy.com/checkout/buy/test',
 		'https://pay.paddle.io/test',
 		'https://rzp.io/test',
 		'https://checkout.dodopayments.com/buy/pdt_1?quantity=1',
@@ -111,11 +116,10 @@ test('checkout links use gateway-specific parameters and preserve an existing re
 	expect(new URL(links[0]!.href).searchParams.get('reference_id')).toBe(visitorId);
 	expect(new URL(links[1]!.href).searchParams.get('reference_id')).toBe('existing');
 	expect(new URL(links[2]!.href).searchParams.get('client_reference_id')).toBe(visitorId);
-	expect(new URL(links[3]!.href).searchParams.get('checkout[custom][visitor_id]')).toBe(visitorId);
+	expect(new URL(links[3]!.href).search).toBe('');
 	expect(new URL(links[4]!.href).search).toBe('');
-	expect(new URL(links[5]!.href).search).toBe('');
-	expect(new URL(links[6]!.href).searchParams.get('metadata_visitor_id')).toBe(visitorId);
-	expect(new URL(links[6]!.href).searchParams.get('quantity')).toBe('1');
+	expect(new URL(links[5]!.href).searchParams.get('metadata_visitor_id')).toBe(visitorId);
+	expect(new URL(links[5]!.href).searchParams.get('quantity')).toBe('1');
 });
 
 test('tracking strips sensitive paths and referrers and decorates only checkout provider domains', () => {
@@ -139,9 +143,72 @@ test('goal syntax from DataFast, Umami and Plausible works unchanged', () => {
 	p.click({ dataset: { fastGoal: 'fast' } });
 	p.click({ dataset: { umamiEvent: 'umami' } });
 	p.click({ className: 'btn plausible-event-name=Sign+up' });
+	p.click({ dataset: { goal: '' }, className: { baseVal: 'plausible-event-name' } });
 	p.g.umami.track('signup', { plan: 'pro' });
 	p.g.umami.track();
 	const goals = p.sent.filter((b) => b.t === 'goal').map((b) => b.n);
 	expect(goals).toEqual(['fast', 'umami', 'Sign up', 'signup']);
 	expect(p.sent.filter((b) => b.t === 'pageview').length).toBe(2);
+});
+
+test('cross-subdomain stitching decorates same-site links and adopts _glv without cookies', () => {
+	const links = [
+		'https://app.acme.io/signup',
+		'https://acme.io/about',
+		'https://evil.com/phish',
+	].map((href) => ({ href }));
+	const fromRoot = load('', '', links, { origin: 'https://www.acme.io' });
+	const vid = fromRoot.sent[0].vid;
+	expect(new URL(links[0]!.href).searchParams.get('_glv')).toBe(vid);
+	expect(new URL(links[1]!.href).searchParams.get('_glv')).toBe(vid);
+	expect(new URL(links[2]!.href).search).toBe('');
+
+	// Sibling subdomains stay isolated unless data-root names the shared parent domain, and foreign domains are ignored
+	const multi = [{ href: 'https://other.vercel.app/start' }];
+	load('', '', multi, { origin: 'https://mine.vercel.app' });
+	expect(new URL(multi[0]!.href).search).toBe('');
+	const sibling = [{ href: 'https://app.acme.io/start' }, { href: 'https://docs.other.com/start' }];
+	const sibVid = load('', '', sibling, { origin: 'https://blog.acme.io', root: 'www.acme.io' }).sent[0].vid;
+	expect(new URL(sibling[0]!.href).searchParams.get('_glv')).toBe(sibVid);
+	expect(new URL(sibling[1]!.href).search).toBe('');
+	const foreignRoot = [{ href: 'https://other.com/start' }];
+	load('', '', foreignRoot, { origin: 'https://blog.acme.io', root: 'other.com' });
+	expect(new URL(foreignRoot[0]!.href).search).toBe('');
+
+	// Arrival adopts _glv, cleans the URL, and preserves empty src even if referrer was stripped (rel="noreferrer")
+	const landed = load(`?_glv=${vid}&tab=pro`, '', [], { origin: 'https://app.acme.io' });
+	expect(landed.sent[0]).toMatchObject({ vid, src: '' });
+	expect(landed.g.localStorage.getItem('gl_vid')).toBe(vid);
+	expect(landed.g.sessionStorage.gl_s).toBe('');
+	expect(landed.replaced).toEqual(['/pricing?tab=pro']);
+
+	// Malformed _glv is ignored
+	const bad = load('?_glv=bad!value', 'https://acme.io/', [], { origin: 'https://app.acme.io' });
+	expect(bad.sent[0].vid).not.toBe('bad!value');
+	expect(bad.replaced).toEqual([]);
+});
+
+test('same-site second page load preserves session UTMs without sending nulls', () => {
+	const first = load('?utm_source=google&utm_medium=cpc&utm_campaign=launch', 'https://google.com/');
+	expect(first.sent[0]).toMatchObject({ src: 'google', us: 'google', um: 'cpc', uc: 'launch' });
+	const nextSent: any[] = [];
+	const g2: any = {
+		...first.g,
+		__gl: undefined,
+		document: { ...first.g.document, referrer: 'https://acme.io/pricing' },
+		location: { pathname: '/checkout', search: '', origin: 'https://acme.io', hash: '' },
+		fetch: (_: string, o: { body: string }) => (nextSent.push(JSON.parse(o.body)), Promise.resolve()),
+	};
+	g2.window = g2;
+	new Function(...Object.keys(g2), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(g2));
+	expect(nextSent[0]).toMatchObject({ src: 'google', us: 'google', um: 'cpc', uc: 'launch' });
+});
+
+test('public-tracker/src/g.ts stays in sync with packages/tracker/src/g.ts', () => {
+	const publicSource = new URL('../../../public-tracker/src/g.ts', import.meta.url);
+	if (!existsSync(publicSource)) return;
+	const stripImport = (url: URL) => readFileSync(url, 'utf8').split('\n').slice(1).join('\n');
+	expect(stripImport(publicSource)).toBe(stripImport(new URL('./g.ts', import.meta.url)));
+	const served = new URL('../../../apps/web/public/g.js', import.meta.url);
+	if (existsSync(served)) expect(readFileSync(served, 'utf8')).toBe(readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'));
 });

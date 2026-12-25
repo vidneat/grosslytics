@@ -2,7 +2,7 @@
  * Computes time-to-convert in hours from first visit to payment.
  */
 export function timeToConvertHours(firstSeenAt: number, paymentAt: number): number {
-	const diffSec = paymentAt - firstSeenAt; // both are unix epoch seconds
+	const diffSec = Math.max(0, paymentAt - firstSeenAt); // both are unix epoch seconds
 	return Math.round((diffSec / 3600) * 10) / 10; // 1 decimal place
 }
 
@@ -27,22 +27,25 @@ export const SOCIAL_SOURCES = [
 /** AI chats, matched by name so a tag like utm_source=chatgpt.com counts without the tracker's "(AI)" label */
 export const AI_SOURCES = ['chatgpt', 'openai', 'perplexity', 'claude', 'gemini', 'copilot'];
 
+const matchesDomain = (lower: string, name: string) =>
+	lower === name || lower.startsWith(`${name}.`) || lower.includes(`.${name}.`);
+
 export function classifySourceCategory(source: string, medium = '', reported = ''): string {
 	const lower = source.toLowerCase();
 	const social =
 		lower.includes('(in-app)') ||
-		SOCIAL_SOURCES.some((name) => lower === name || lower.includes(`${name}.`));
+		SOCIAL_SOURCES.some((name) => matchesDomain(lower, name));
 	// Any medium mentioning mail (email, e-mail, mailchimp…) or newsletter; old trackers also reported 'Email' themselves
 	if (/mail|newsletter/i.test(medium) || reported === 'Email') return 'Email';
 	if (/^(cpc|ppc|cpm|paid|paid[_ -]?(search|social)|display|retargeting)$/i.test(medium)) {
 		return social || /social/i.test(medium) ? 'Social (Paid)' : 'Paid Search';
 	}
 	if (reported === 'Paid Search' || reported === 'Social (Paid)') return reported;
-	if (lower.includes('(ai)') || AI_SOURCES.some((name) => lower === name || lower.includes(`${name}.`))) return 'AI Search';
+	if (lower.includes('(ai)') || AI_SOURCES.some((name) => matchesDomain(lower, name))) return 'AI Search';
 	if (lower.includes('ai_crawl')) return 'AI Crawler';
 	if (social) return 'Social (Organic)';
-	if (lower.startsWith('direct')) return 'Direct';
-	if (SEARCH_SOURCES.some((name) => lower === name || lower.includes(`${name}.`)))
+	if (lower === 'direct' || lower.startsWith('direct ')) return 'Direct';
+	if (SEARCH_SOURCES.some((name) => matchesDomain(lower, name)))
 		return 'Organic Search';
 	return 'Referral';
 }
@@ -69,26 +72,6 @@ export function eventAttribution(event: {
 			custom: event.meta ?? null,
 		}),
 	};
-}
-
-/**
- * Generates a daily-rotating salt key for privacy-preserving visitor ID hashing.
- * Format: "grosslytics:salt:YYYY-MM-DD"
- */
-export function getDailySaltKey(date?: Date): string {
-	const d = date ?? new Date();
-	const yyyy = d.getUTCFullYear();
-	const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-	const dd = String(d.getUTCDate()).padStart(2, '0');
-	return `grosslytics:salt:${yyyy}-${mm}-${dd}`;
-}
-
-/**
- * Truncates a unix timestamp to the nearest hour bucket.
- * hour_bucket = ts - (ts % 3600)
- */
-export function toHourBucket(unixEpochSeconds: number): number {
-	return unixEpochSeconds - (unixEpochSeconds % 3600);
 }
 
 /** Seconds the IANA zone is ahead of UTC at `atSec` (e.g. Asia/Kolkata → 19800). Unknown zones count as UTC. */

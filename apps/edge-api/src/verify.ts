@@ -81,10 +81,9 @@ export async function verifyWebhook(
 
 	if (gateway === 'gumroad') return false; // checked by URL key in the route
 
-	if (gateway !== 'razorpay' && gateway !== 'lemonsqueezy') return false;
-	// Razorpay & LemonSqueezy: hex HMAC-SHA256 of the raw body
-	const sig = headers.get(gateway === 'razorpay' ? 'x-razorpay-signature' : 'x-signature') || '';
-	return safeEqual(sig, hex(await hmac(key, body)));
+	if (gateway !== 'razorpay') return false;
+	// Razorpay: hex HMAC-SHA256 of the raw body
+	return safeEqual(headers.get('x-razorpay-signature') || '', hex(await hmac(key, body)));
 }
 
 /**
@@ -129,7 +128,8 @@ export function paypalSignature(headers: Headers) {
 }
 
 const paypalTokens = new Map<string, { token: string; expires: number }>();
-const paypalRequest = () => ({ method: 'POST', redirect: 'error' as const, signal: AbortSignal.timeout(5000) });
+// Workers reject redirect: 'error'; manual + !response.ok refuses redirects safely.
+const paypalRequest = () => ({ method: 'POST', redirect: 'manual' as const, signal: AbortSignal.timeout(5000) });
 
 async function paypalAccessToken(base: string, clientId: string, clientSecret: string) {
 	const credential = btoa(`${clientId}:${clientSecret}`);

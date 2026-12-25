@@ -34,8 +34,9 @@ import {
 	Users,
 	X,
 } from 'lucide-react';
-import type { DashboardData, DashCustomRange, DashSale } from '@grosslytics/shared/dashboard';
-import { DASH_RANGES, formatDuration, RETENTION_DAYS, sourceIcon } from '@grosslytics/shared/dashboard';
+import type { DashboardData, DashCustomRange, DashSale, FunnelStep, FunnelStepKind } from '@grosslytics/shared/dashboard';
+import { DASH_RANGES, DEFAULT_FUNNEL_STEPS, formatDuration, MAX_FUNNEL_STEPS, RETENTION_DAYS, sourceIcon } from '@grosslytics/shared/dashboard';
+import { formatNativeMoney } from '@grosslytics/shared/money';
 import { $dashboardFilters, setAttributionModel, setDateRange, setRevenueMode } from '../../stores/filterStore.js';
 import { copyText } from '../../lib/clipboard';
 import {
@@ -136,6 +137,128 @@ function CustomRange({ value, onApply }: { value?: { from: string; to: string };
 				</form>
 			)}
 		</div>
+	);
+}
+
+const FUNNEL_KINDS: ReadonlyArray<{ id: FunnelStepKind; label: string }> = [
+	{ id: 'visit', label: 'Visited site' },
+	{ id: 'page', label: 'Viewed page' },
+	{ id: 'goal', label: 'Goal' },
+	{ id: 'payment', label: 'Paid' },
+];
+
+function FunnelEditor({ initial, onSave, onCancel }: { initial: readonly FunnelStep[]; onSave: (steps: FunnelStep[]) => Promise<void>; onCancel: () => void }) {
+	const [steps, setSteps] = useState<FunnelStep[]>(() => initial.map((s) => ({ ...s })));
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState('');
+	const field = 'rounded-lg bg-band px-2 py-1 text-[12px] text-ink ring-1 ring-line';
+	const update = (i: number, patch: Partial<FunnelStep>) => setSteps((list) => list.map((s, idx) => (idx === i ? { ...s, ...patch } : s)));
+	const move = (i: number, dir: -1 | 1) => setSteps((list) => {
+		const j = i + dir;
+		if (j < 0 || j >= list.length) return list;
+		const next = [...list];
+		[next[i], next[j]] = [next[j]!, next[i]!];
+		return next;
+	});
+	const addStep = () => setSteps((list) => {
+		const step: FunnelStep = { label: 'New step', kind: 'page', match: '/' };
+		return list.at(-1)?.kind === 'payment' ? [...list.slice(0, -1), step, list.at(-1)!] : [...list, step];
+	});
+	const submit = async (next: FunnelStep[]) => {
+		setBusy(true);
+		setError('');
+		try {
+			await onSave(next);
+			onCancel();
+		} catch (e) {
+			setError((e as Error).message || 'Could not save funnel.');
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<form
+			className="space-y-2.5 px-3 pb-2 text-[12px]"
+			onSubmit={(e) => {
+				e.preventDefault();
+				submit(steps);
+			}}
+		>
+			{steps.map((s, i) => (
+				<div key={i} className="space-y-1.5 rounded-lg border border-line bg-band/40 p-2">
+					<div className="flex items-center gap-1.5">
+						<input
+							className={`${field} min-w-0 flex-1`}
+							value={s.label}
+							onChange={(e) => update(i, { label: e.target.value })}
+							placeholder="Step label"
+							aria-label={`Step ${i + 1} label`}
+							required
+							maxLength={60}
+						/>
+						<select
+							className={field}
+							value={s.kind}
+							onChange={(e) => update(i, { kind: e.target.value as FunnelStepKind, match: e.target.value === 'page' ? s.match || '/pricing' : undefined })}
+							aria-label={`Step ${i + 1} type`}
+						>
+							{FUNNEL_KINDS.map((k) => (
+								<option key={k.id} value={k.id}>
+									{k.label}
+								</option>
+							))}
+						</select>
+						<button type="button" className="rounded px-1 text-ink-3 hover:text-ink disabled:opacity-30" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move step ${i + 1} up`}>
+							↑
+						</button>
+						<button type="button" className="rounded px-1 text-ink-3 hover:text-ink disabled:opacity-30" disabled={i === steps.length - 1} onClick={() => move(i, 1)} aria-label={`Move step ${i + 1} down`}>
+							↓
+						</button>
+						{steps.length > 2 && (
+							<button type="button" className="rounded p-1 text-ink-3 hover:text-down" onClick={() => setSteps((l) => l.filter((_, idx) => idx !== i))} aria-label={`Remove step ${i + 1}`}>
+								<X size={13} />
+							</button>
+						)}
+					</div>
+					{(s.kind === 'page' || s.kind === 'goal') && (
+						<input
+							className={`${field} w-full font-mono`}
+							value={s.match ?? ''}
+							onChange={(e) => update(i, { match: e.target.value })}
+							placeholder={s.kind === 'page' ? 'Path prefix, e.g. /plans' : 'Goal name (blank = any goal)'}
+							aria-label={`Step ${i + 1} match`}
+							required={s.kind === 'page'}
+							maxLength={200}
+						/>
+					)}
+				</div>
+			))}
+			{error && (
+				<p className="text-down" role="alert">
+					{error}
+				</p>
+			)}
+			<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+				<div className="flex gap-2">
+					{steps.length < MAX_FUNNEL_STEPS && (
+						<button type="button" className="text-accent hover:underline" onClick={addStep}>
+							+ Add step
+						</button>
+					)}
+					<button type="button" className="text-ink-3 hover:text-ink hover:underline" disabled={busy} onClick={() => submit([])}>
+						Reset
+					</button>
+				</div>
+				<div className="flex gap-1.5">
+					<button type="button" className="btn btn-quiet !px-2 !py-1 !text-[12px]" onClick={onCancel}>
+						Cancel
+					</button>
+					<button className="btn btn-primary !px-2.5 !py-1 !text-[12px]" disabled={busy}>
+						{busy ? 'Saving…' : 'Save'}
+					</button>
+				</div>
+			</div>
+		</form>
 	);
 }
 
@@ -325,6 +448,7 @@ function OwnerDashboard({ variant }: { variant: 'full' | 'preview' }) {
 					setSites((list) => list?.map((s) => (s.id === conn.siteId ? { ...s, retention: days } : s)) ?? null);
 				}}
 				payments={current?.payments}
+				onPayments={(payments) => setSites((list) => list?.map((s) => (s.id === conn.siteId ? { ...s, payments } : s)) ?? null)}
 				onFooterLocked={lockSite}
 			/>
 		</>
@@ -435,6 +559,7 @@ function Workspace(props: {
 	onSite?: (id: string) => void;
 	onDisconnect?: () => Promise<void>;
 	payments?: string[];
+	onPayments?: (payments: string[]) => void;
 	shared?: boolean;
 	verifyDomain?: boolean;
 	onShare?: (enabled: boolean) => Promise<void>;
@@ -759,6 +884,7 @@ function Workspace(props: {
 			setRefresh((r) => r + 1);
 		});
 
+	const [editingFunnel, setEditingFunnel] = useState(false);
 	const ownNotes = d.annotations.filter((a) => a.id != null);
 	const settings = isOwner && conn && (
 		<div className="mx-auto max-w-3xl space-y-5">
@@ -811,7 +937,7 @@ function Workspace(props: {
 				</div>
 			</Panel>
 			<InstallSnippet key={conn.siteId} siteId={conn.siteId} api={conn.api} inSettings />
-			{props.payments && <PaymentWebhooks key={conn.siteId} conn={conn} connected={props.payments} />}
+			{props.payments && <PaymentWebhooks key={conn.siteId} conn={conn} connected={props.payments} onChange={props.onPayments} />}
 			<StripeImport conn={conn} onDone={() => setRefresh((r) => r + 1)} />
 			<AdSpendCsv conn={conn} onSaved={() => setRefresh((r) => r + 1)} />
 			<Panel title="Chart notes" icon={<StickyNote size={15} />}>
@@ -965,7 +1091,7 @@ function Workspace(props: {
 						<>
 							{d.excludedCurrencies.length > 0 && (
 								<p className="px-2 font-mono text-[12px] text-ink-2" role="status">
-									Reporting in {d.currency}. Payments in {d.excludedCurrencies.join(', ')} are excluded; currencies are never added together.
+									Reporting in {d.currency}. Payments in {d.excludedCurrencies.join(', ')} have no exchange rate and are excluded.
 								</p>
 							)}
 							{mode === 'profit' && (
@@ -1422,8 +1548,15 @@ function Workspace(props: {
 																</span>
 																{x.refunded && <span className="rounded-full bg-down/10 px-2 py-0.5 font-mono text-xs font-medium text-down">Refunded</span>}
 																{!x.refunded && !!x.refund && <span className="rounded-full bg-down/10 px-2 py-0.5 font-mono text-xs font-medium text-down">Partial refund</span>}
-																<span className={`w-20 text-right font-semibold ${x.refunded ? 'text-ink-3 line-through' : 'text-ink'}`}>
-																	{money(x.refunded ? x.gross : (x.revenueAfterRefunds ?? x.gross), 2)}
+																<span className="w-24 text-right">
+																	<span className={`block font-semibold ${x.refunded ? 'text-ink-3 line-through' : 'text-ink'}`}>
+																		{money(x.refunded ? x.gross : (x.revenueAfterRefunds ?? x.gross), 2)}
+																	</span>
+																	{x.originalCurrency && x.originalGross != null && (
+																		<span className="block font-mono text-[10.5px] font-normal text-ink-3">
+																			from {formatNativeMoney(x.originalGross, x.originalCurrency)}
+																		</span>
+																	)}
 																</span>
 															</button>
 														</li>
@@ -1499,9 +1632,32 @@ function Workspace(props: {
 									</div>
 
 									<div className="grid gap-5 lg:grid-cols-3">
-										<Panel title="Purchase milestones" icon={<Route size={14} />}>
-											<p className="px-3 pb-3 text-[12px] text-ink-3">Independent counts in this period, not a sequential funnel.</p>
-											<Milestones steps={d.funnel} />
+										<Panel
+											title="Conversion funnel"
+											icon={<Route size={14} />}
+											action={
+												isOwner && conn && !editingFunnel ? (
+													<button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={() => setEditingFunnel(true)}>
+														Edit steps
+													</button>
+												) : undefined
+											}
+										>
+											{editingFunnel && conn ? (
+												<FunnelEditor
+													initial={d.funnelSteps ?? DEFAULT_FUNNEL_STEPS}
+													onCancel={() => setEditingFunnel(false)}
+													onSave={async (steps) => {
+														await apiFetch(conn, `/api/stats/sites/${conn.siteId}/funnel`, { method: 'POST', body: JSON.stringify({ steps }) });
+														setRefresh((r) => r + 1);
+													}}
+												/>
+											) : (
+												<>
+													<p className="px-3 pb-3 text-[12px] text-ink-3">Sequential steps in this period.</p>
+													<Milestones steps={d.funnel} />
+												</>
+											)}
 										</Panel>
 										<Panel title="Goals" icon={<Target size={14} />}>
 											{d.goals.length === 0 ? (

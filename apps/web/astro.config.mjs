@@ -20,7 +20,7 @@ export default defineConfig({
 				"object-src 'none'",
 				"form-action 'self'",
 				"img-src 'self' data: https:",
-				"connect-src 'self' https: wss:",
+				"connect-src 'self' https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
 			],
 			scriptDirective: { resources: ["'self'"], strictDynamic: false },
 			styleDirective: { resources: [{ resource: "'self'", kind: 'element' }, { resource: "'unsafe-inline'", kind: 'attribute' }] },

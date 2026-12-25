@@ -103,7 +103,6 @@ const GATEWAYS: Array<{ g: PaymentGateway; w: number }> = [
 	{ g: 'paddle', w: 2 },
 	{ g: 'razorpay', w: 1 },
 	{ g: 'polar', w: 1 },
-	{ g: 'lemonsqueezy', w: 1 },
 ];
 const NAMES = ['maya', 'arjun', 'jonas', 'sofia', 'kenji', 'lea', 'omar', 'priya', 'tom', 'ines', 'noah', 'zara'];
 const MAILS = ['gmail.com', 'hey.com', 'proton.me', 'outlook.com', 'fastmail.com', 'acme.dev'];

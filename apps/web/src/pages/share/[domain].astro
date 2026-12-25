@@ -140,7 +140,7 @@ const aiAmount = aiSummary && shareData ? formatMoney(aiSummary.revenue, shareDa
 								<button
 									type="button"
 									class="btn-ledger !px-2.5 !py-1 !text-[12px]"
-									data-copy-badge={`<a href="https://grosslytics.com/share/${encodeURIComponent(badgeSlug)}" target="_blank" rel="noopener"><img src="https://grosslytics.com${badgePath}" alt="${isDemo ? 'Sample' : 'Owner-reported'} net revenue for ${displayDomain} on Grosslytics" height="32"/></a>`}
+									data-copy-badge={`<a href="${Astro.url.origin}/share/${encodeURIComponent(badgeSlug)}" target="_blank" rel="noopener"><img src="${Astro.url.origin}${badgePath}" alt="${isDemo ? 'Sample' : 'Owner-reported'} net revenue for ${displayDomain} on Grosslytics" height="32"/></a>`}
 								>
 									Copy badge
 								</button>

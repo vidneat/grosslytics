@@ -4,6 +4,10 @@ import type { LivePresenceUpdate, LiveSaleUpdate, LiveUpdate } from '@grosslytic
 import type { Bindings } from './env.js';
 import { liveAuthorized, type LiveGrant } from './live-auth.js';
 
+const MAX_VISITORS = 5_000;
+const AUTH_CACHE_MS = 30_000;
+const PRESENCE_BROADCAST_MS = 1_000;
+
 interface VisitorPresence {
 	visitorId: string;
 	page: string;
@@ -15,14 +19,19 @@ interface VisitorPresence {
 
 export class SiteLiveHub extends DurableObject<Bindings> {
 	private visitors = new Map<string, VisitorPresence>();
+	private authCache = new Map<string, number>();
+	private lastPresenceSentAt = 0;
+	private presenceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(ctx: DurableObjectState, env: Bindings) {
 		super(ctx, env);
 		this.ctx.blockConcurrencyWhile(async () => {
 			// Memory is wiped whenever the hub hibernates, so presence lives in storage
-			for (const v of (await this.ctx.storage.list<VisitorPresence>({ prefix: 'v:' })).values()) {
-				this.visitors.set(v.visitorId, v);
-			}
+			const stored = Array.from((await this.ctx.storage.list<VisitorPresence>({ prefix: 'v:' })).values())
+				.sort((a, b) => a.timestamp - b.timestamp);
+			const overflow = stored.length > MAX_VISITORS ? stored.splice(0, stored.length - MAX_VISITORS) : [];
+			for (const v of stored) this.visitors.set(v.visitorId, v);
+			if (overflow.length) await this.deleteKeys(overflow.map((v) => `v:${v.visitorId}`));
 			if (this.visitors.size) await this.armAlarm();
 		});
 	}
@@ -36,6 +45,7 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			if (!raw) return new Response('Unauthorized', { status: 401 });
 			const grant = JSON.parse(raw) as LiveGrant;
 			if (!(await liveAuthorized(this.env, grant))) return new Response('Unauthorized', { status: 401 });
+			this.authCache.set(JSON.stringify(grant), Date.now() + AUTH_CACHE_MS);
 			const pair = new WebSocketPair();
 			const [client, server] = [pair[0], pair[1]];
 
@@ -53,17 +63,26 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		// 2. Internal presence ping from POST /api/event
 		if (url.pathname === '/internal/presence' && request.method === 'POST') {
 			const data = (await request.json()) as VisitorPresence;
+			this.visitors.delete(data.visitorId);
 			this.visitors.set(data.visitorId, data);
+			const evicted: string[] = [];
+			while (this.visitors.size > MAX_VISITORS) {
+				const oldest = this.visitors.keys().next().value;
+				if (oldest === undefined) break;
+				this.visitors.delete(oldest);
+				evicted.push(`v:${oldest}`);
+			}
 			await this.ctx.storage.put(`v:${data.visitorId}`, data);
+			if (evicted.length) await this.deleteKeys(evicted);
 			await this.armAlarm();
-			await this.broadcastPresence();
+			await this.schedulePresenceBroadcast();
 			return new Response('OK', { status: 200 });
 		}
 
 		// 3. Internal sale notification from payment webhooks
 		if (url.pathname === '/internal/sale' && request.method === 'POST') {
 			const sale = (await request.json()) as LiveSaleUpdate;
-			await this.broadcast(sale);
+			await this.broadcast(sale, true);
 			return new Response('OK', { status: 200 });
 		}
 
@@ -72,7 +91,9 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 
 	/** Evicts stale visitors older than 5 minutes */
 	async alarm(): Promise<void> {
-		const cutoff = Date.now() - PRESENCE_TTL_MS;
+		const now = Date.now();
+		for (const [key, exp] of this.authCache) if (exp <= now) this.authCache.delete(key);
+		const cutoff = now - PRESENCE_TTL_MS;
 		const stale: string[] = [];
 		for (const [id, v] of this.visitors.entries()) {
 			if (v.timestamp < cutoff) {
@@ -80,13 +101,12 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 				stale.push(`v:${id}`);
 			}
 		}
-		// One storage call per 128 keys (the API's limit) instead of one awaited call per visitor after a traffic spike
-		for (let i = 0; i < stale.length; i += 128) await this.ctx.storage.delete(stale.slice(i, i + 128));
+		if (stale.length) await this.deleteKeys(stale);
 
 		if (stale.length) {
-			await this.broadcastPresence();
+			await this.broadcastPresence(true);
 		} else {
-			await this.authorizedSockets();
+			await this.authorizedSockets(true);
 		}
 
 		// Only while someone is online: an idle hub must not wake every minute forever
@@ -96,6 +116,11 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 	/** Starts the eviction alarm unless one is already pending. */
 	private async armAlarm(): Promise<void> {
 		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+	}
+
+	// One storage call per 128 keys (the API's limit) instead of one awaited call per visitor after a traffic spike
+	private async deleteKeys(keys: string[]): Promise<void> {
+		for (let i = 0; i < keys.length; i += 128) await this.ctx.storage.delete(keys.slice(i, i + 128));
 	}
 
 	webSocketClose(ws: WebSocket, code: number, reason: string): void {
@@ -114,21 +139,52 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		};
 	}
 
-	private async broadcastPresence(): Promise<void> {
+	private async broadcastPresence(fresh: boolean): Promise<void> {
+		if (this.presenceTimer !== null) {
+			clearTimeout(this.presenceTimer);
+			this.presenceTimer = null;
+		}
 		// Nobody watching: don't sort every online visitor on each page view just to throw the message away
 		if (!this.ctx.getWebSockets().length) return;
-		await this.broadcast(this.buildPresenceMessage());
+		this.lastPresenceSentAt = Date.now();
+		await this.broadcast(this.buildPresenceMessage(), fresh);
 	}
 
-	private async authorizedSockets(): Promise<WebSocket[]> {
+	private async schedulePresenceBroadcast(): Promise<void> {
+		if (!this.ctx.getWebSockets().length) return;
+		const wait = this.lastPresenceSentAt + PRESENCE_BROADCAST_MS - Date.now();
+		if (wait <= 0) {
+			await this.broadcastPresence(false);
+			return;
+		}
+		if (this.presenceTimer === null) {
+			this.presenceTimer = setTimeout(() => {
+				this.presenceTimer = null;
+				if (!this.ctx.getWebSockets().length) return;
+				this.lastPresenceSentAt = Date.now();
+				void this.broadcast(this.buildPresenceMessage(), false);
+			}, wait);
+		}
+	}
+
+	private async authorizedSockets(fresh: boolean): Promise<WebSocket[]> {
 		const checks = new Map<string, Promise<boolean>>();
 		const sockets = this.ctx.getWebSockets();
+		const now = Date.now();
 		const allowed = await Promise.all(sockets.map(async (socket) => {
 			const grant = socket.deserializeAttachment() as LiveGrant | null;
 			if (grant) {
 				const key = JSON.stringify(grant);
-				const result = checks.get(key) ?? liveAuthorized(this.env, grant).catch(() => false);
-				checks.set(key, result);
+				if (!fresh && (this.authCache.get(key) ?? 0) > now) return true;
+				let result = checks.get(key);
+				if (!result) {
+					result = liveAuthorized(this.env, grant).catch(() => false).then((ok) => {
+						if (ok) this.authCache.set(key, Date.now() + AUTH_CACHE_MS);
+						else this.authCache.delete(key);
+						return ok;
+					});
+					checks.set(key, result);
+				}
 				if (await result) return true;
 			}
 			try { socket.close(1008, 'Access expired'); } catch {}
@@ -137,9 +193,9 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		return sockets.filter((_, index) => allowed[index]);
 	}
 
-	private async broadcast(msg: LiveUpdate): Promise<void> {
+	private async broadcast(msg: LiveUpdate, fresh: boolean): Promise<void> {
 		const payload = JSON.stringify(msg);
-		const sockets = await this.authorizedSockets();
+		const sockets = await this.authorizedSockets(fresh);
 		for (let i = 0; i < sockets.length; i++) {
 			try {
 				sockets[i]!.send(payload);

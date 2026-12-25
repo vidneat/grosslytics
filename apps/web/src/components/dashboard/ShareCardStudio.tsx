@@ -120,7 +120,10 @@ export function ShareCardStudio(props: {
 				if (!ctl.signal.aborted) setLoadingSeries(false);
 			},
 		);
-		return () => ctl.abort();
+		return () => {
+			ctl.abort();
+			setLoadingSeries(false);
+		};
 	}, [open, preset, sourceKey, seriesCacheKey, sourceMode, conn, domain, range, custom, model, mode, channelSeries]);
 
 	const cardModel = useMemo(
@@ -219,7 +222,8 @@ export function ShareCardStudio(props: {
 		if (await copyText(shareUrl)) flashStatus('copied-link');
 	};
 
-	const xIntentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(cardModel.tweetText)}&url=${encodeURIComponent(shareUrl)}`;
+	const includeShareUrl = Boolean(props.isPublicPage || sourceMode === 'demo');
+	const xIntentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(cardModel.tweetText)}${includeShareUrl ? `&url=${encodeURIComponent(shareUrl)}` : ''}`;
 
 	if (!open) return null;
 	const dims = cardDimensions(format);

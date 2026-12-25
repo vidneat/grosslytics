@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { CreditCard, CircleDollarSign, Eye, LogOut, MousePointerClick, X } from 'lucide-react';
 import type { DashSale } from '@grosslytics/shared/dashboard';
 import { sourceIcon } from '@grosslytics/shared/dashboard';
+import { formatNativeMoney } from '@grosslytics/shared/money';
 import type { LiveEntry } from './api';
 import { flag, LIVE_POOL, type JourneyStep } from './demo';
 import { SourceIcon, useMoney } from './ui';
 
 const ago = (s: number) => (s < 5 ? 'now' : s < 60 ? `${Math.floor(s)}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`);
-const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', lemonsqueezy: 'Lemon Squeezy', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat' };
+const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat' };
 export const gatewayLabel = (g: string) => GATEWAY_LABEL[g] ?? g;
 export const ATTRIBUTION_REASONS = {
 	no_visitor_id: 'The payment arrived without a visitor ID.',
@@ -120,7 +121,13 @@ export function JourneyDrawer({ sale, onClose, loadJourney }: { sale: DashSale |
 					<div>
 						<h2 id="journey-title" className="text-[19px] font-semibold tracking-[-0.02em]">{sale.email}</h2>
 						<p className="mt-0.5 text-[13px] text-ink-2">
-							{flag(sale.country)} {[sale.city, sale.plan, gatewayLabel(sale.gateway)].filter(Boolean).join(' · ')}
+							{flag(sale.country)}{' '}
+							{[
+								sale.city,
+								sale.plan,
+								gatewayLabel(sale.gateway),
+								sale.originalCurrency && sale.originalGross != null && `Converted from ${formatNativeMoney(sale.originalGross, sale.originalCurrency)}`,
+							].filter(Boolean).join(' · ')}
 						</p>
 					</div>
 					<button ref={closeRef} type="button" onClick={onClose} className="rounded-full p-1.5 text-ink-2 hover:bg-band" aria-label="Close">
@@ -181,9 +188,10 @@ export function JourneyDrawer({ sale, onClose, loadJourney }: { sale: DashSale |
 					</section>
 
 					<section className="tnum rounded-xl bg-band px-4 py-3 text-[14px]">
-						<div className="flex justify-between py-1"><span className="text-ink-2">Gross</span><span>{money(sale.gross, 2)}</span></div>
+						<div className="flex justify-between py-1"><span className="text-ink-2">Gross</span><span>{money(sale.gross, 2)}{sale.originalCurrency && sale.originalGross != null && <span className="ml-1.5 text-[12px] text-ink-3">({formatNativeMoney(sale.originalGross, sale.originalCurrency)})</span>}</span></div>
+						{!!sale.refund && <div className="flex justify-between py-1"><span className="text-ink-2">{sale.refunded ? 'Refunded' : 'Partial refund'}</span><span className="text-ink-2">−{money(sale.refund, 2)}</span></div>}
 						<div className="flex justify-between py-1"><span className="text-ink-2">{gatewayLabel(sale.gateway)} fee</span><span className="text-ink-2">−{money(sale.fee, 2)}</span></div>
-						<div className="mt-1 flex justify-between border-t border-line pt-2 font-semibold"><span>You kept</span><span>{money(sale.gross - sale.fee, 2)}</span></div>
+						<div className="mt-1 flex justify-between border-t border-line pt-2 font-semibold"><span>You kept</span><span>{money((sale.revenueAfterRefunds ?? sale.gross) - sale.fee, 2)}</span></div>
 					</section>
 				</div>
 			</aside>

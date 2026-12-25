@@ -3,12 +3,12 @@ import { bodyLimit } from 'hono/body-limit';
 import { calculateNetRevenue, maskEmail } from '@grosslytics/shared/fees';
 import { timeToConvertHours } from '@grosslytics/shared/attribution';
 import { PAYMENT_GATEWAYS } from '@grosslytics/shared/constants';
-import { applyPaymentEvent, D1StorageAdapter } from '@grosslytics/db-d1';
+import { applyPaymentEvent, D1StorageAdapter, loadUsdRates } from '@grosslytics/db-d1';
 import type { PaymentGateway, PaymentRecord } from '@grosslytics/shared/types';
 import type { Bindings } from '../env.js';
 import { paypalSignature, safeEqual, verifyWebhook } from '../verify.js';
 import { clientKey, limited } from '../limits.js';
-import { reportingCurrency } from '@grosslytics/shared/money';
+import { convertMinor, isSupportedCurrency, reportingCurrency, toMinor } from '@grosslytics/shared/money';
 import { readSiteSecret } from '../site-secrets.js';
 import { saveStripeActivity } from '../stripe-revenue.js';
 
@@ -41,8 +41,6 @@ type Extractor = (event: any, headers: Headers) => ExtractedPayment | null;
 const objectId = (value: any): string => typeof value === 'string' ? value : value?.id || '';
 
 const num = (x: unknown) => (Number.isFinite(Number(x)) ? Math.round(Number(x)) : 0);
-/** "12.34" (major units) → 1234 cents */
-const cents = (x: unknown) => num(Number(x) * 100);
 // Visitor ID keys a DataFast or DataBull integration already sends, so switching needs no checkout code change
 const vidOf = (m: any): string | undefined => m?.visitor_id || m?.datafast_visitor_id || m?.databull_visitor_id || undefined;
 
@@ -132,22 +130,6 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 			taxCents: num(o.details?.totals?.tax),
 		};
 	},
-	lemonsqueezy: (e) => {
-		const name = e.meta?.event_name;
-		const a = e.data?.attributes ?? {};
-		if (name !== 'order_created' && name !== 'subscription_payment_success') return null;
-		return {
-			eventId: `ls:${name}:${e.data?.id}`,
-			paymentId: `ls_${e.data?.id}`,
-			grossCents: num(a.total),
-			currency: a.currency || 'usd',
-			email: a.user_email || '',
-			visitorId: vidOf(e.meta?.custom_data),
-			planName: a.first_order_item?.product_name || 'LemonSqueezy Order',
-			isRenewal: name === 'subscription_payment_success',
-			taxCents: num(a.tax),
-		};
-	},
 	// Gumroad pings are form fields; link params like ?visitor_id= arrive as url_params[visitor_id]
 	gumroad: (e) => {
 		if (!e.sale_id || e.refunded === 'true') return null;
@@ -167,17 +149,20 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 	paypal: (e) => {
 		const o = e.resource ?? {};
 		if (e.event_type !== 'PAYMENT.CAPTURE.COMPLETED' || o.status !== 'COMPLETED') return null;
-		const fee = o.seller_receivable_breakdown?.paypal_fee?.value;
+		const currency = o.amount?.currency_code || 'usd';
+		const fee = o.seller_receivable_breakdown?.paypal_fee;
 		return {
 			eventId: e.id,
 			paymentId: `pp_${o.id}`,
-			grossCents: cents(o.amount?.value),
-			currency: o.amount?.currency_code || 'usd',
+			grossCents: toMinor(o.amount?.value, currency),
+			currency,
 			email: '',
 			visitorId: o.custom_id || undefined,
 			planName: o.soft_descriptor || 'PayPal Payment',
 			isRenewal: false,
-			feeCents: fee == null ? undefined : cents(fee),
+			feeCents: fee?.value == null || (fee.currency_code && fee.currency_code.toUpperCase() !== currency.toUpperCase())
+				? undefined
+				: toMinor(fee.value, currency),
 		};
 	},
 	// Cashfree PG: put the visitor ID in order_tags.visitor_id when creating the order
@@ -185,11 +170,12 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 		const o = e.data?.order ?? {};
 		const p = e.data?.payment ?? {};
 		if (e.type !== 'PAYMENT_SUCCESS_WEBHOOK' || p.payment_status !== 'SUCCESS') return null;
+		const currency = p.payment_currency || o.order_currency || 'inr';
 		return {
 			eventId: `cf:${p.cf_payment_id}`,
 			paymentId: `cf_${o.order_id}`,
-			grossCents: cents(p.payment_amount ?? o.order_amount),
-			currency: p.payment_currency || o.order_currency || 'inr',
+			grossCents: toMinor(p.payment_amount ?? o.order_amount, currency),
+			currency,
 			email: e.data?.customer_details?.customer_email || '',
 			visitorId: vidOf(o.order_tags),
 			planName: 'Cashfree Order',
@@ -200,12 +186,13 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 	revenuecat: (e) => {
 		const o = e.event ?? {};
 		if (!['INITIAL_PURCHASE', 'RENEWAL', 'NON_RENEWING_PURCHASE'].includes(o.type) || !(Number(o.price_in_purchased_currency) > 0)) return null;
-		const gross = cents(o.price_in_purchased_currency);
+		const currency = o.currency || 'usd';
+		const gross = toMinor(o.price_in_purchased_currency, currency);
 		return {
 			eventId: o.id,
 			paymentId: `rc_${o.transaction_id || o.id}`,
 			grossCents: gross,
-			currency: o.currency || 'usd',
+			currency,
 			email: o.subscriber_attributes?.$email?.value || '',
 			visitorId: o.subscriber_attributes?.visitor_id?.value,
 			planName: o.product_id || 'In-app purchase',
@@ -236,16 +223,29 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 	},
 };
 
-export const extractPayment = (gateway: PaymentGateway, event: any, headers: Headers) => EXTRACTORS[gateway](event, headers);
+export const extractPayment = (gateway: PaymentGateway, event: any, headers: Headers): ExtractedPayment | null => {
+	const payment = EXTRACTORS[gateway](event, headers);
+	// Ignore $0 trials and 100%-off invoices so they never inflate sales, funnels, or LTV.
+	return payment && payment.grossCents > 0 ? payment : null;
+};
 
 /** Turns an extracted payment into a payment row; shared with the Stripe history import. */
-export async function recordPayment(env: Bindings, siteId: string, gateway: PaymentGateway, p: ExtractedPayment, broadcast = true): Promise<'recorded' | 'updated' | 'duplicate'> {
+export async function recordPayment(
+	env: Bindings,
+	siteId: string,
+	gateway: PaymentGateway,
+	p: ExtractedPayment,
+	broadcast = true,
+	usdRates?: Readonly<Record<string, number>>,
+	siteCurrency?: string,
+): Promise<'recorded' | 'updated' | 'duplicate'> {
 	const adapter = new D1StorageAdapter(env.DB);
 	const emailHash = p.email ? await hashEmail(p.email) : undefined;
-	const buyer = await adapter.findBuyer(siteId, p.visitorId, emailHash);
+	const buyer = await adapter.findBuyer(siteId, p.visitorId, emailHash, p.createdAt);
 	// Fees are charged on the whole amount; tax is passed on to the government, so revenue excludes it
 	const grossCents = Math.max(0, p.grossCents - (p.taxCents ?? 0));
-	const feeCents = Math.min(p.feeCents ?? calculateNetRevenue(gateway, p.grossCents).feeCents, grossCents);
+	const rates = usdRates ?? (p.feeCents === undefined && p.currency.toUpperCase() !== 'USD' ? await loadUsdRates(env.DB) : undefined);
+	const feeCents = Math.min(p.feeCents ?? calculateNetRevenue(gateway, p.grossCents, p.currency, rates).feeCents, grossCents);
 	const netCents = grossCents - feeCents;
 	const at = p.createdAt ?? Math.floor(Date.now() / 1000);
 	const firstTouchSource = buyer?.firstSource ?? 'Unattributed';
@@ -282,6 +282,10 @@ export async function recordPayment(env: Bindings, siteId: string, gateway: Paym
 	if (!result.processed) return 'duplicate';
 
 	if (broadcast && result.inserted && !result.refunded && env.SITE_LIVE_HUB) {
+		const target = reportingCurrency(siteCurrency ?? (await adapter.getSite(siteId))?.currency ?? 'USD');
+		const liveRates = record.currency.toUpperCase() === target ? undefined : (rates ?? await loadUsdRates(env.DB));
+		const liveGross = convertMinor(grossCents, record.currency, target, liveRates);
+		const liveNet = convertMinor(netCents, record.currency, target, liveRates);
 		const stub = env.SITE_LIVE_HUB.get(env.SITE_LIVE_HUB.idFromName(siteId));
 		await stub
 			.fetch('http://do/internal/sale', {
@@ -289,9 +293,9 @@ export async function recordPayment(env: Bindings, siteId: string, gateway: Paym
 				body: JSON.stringify({
 					type: 'sale',
 					gateway,
-					grossAmountCents: grossCents,
-					netAmountCents: netCents,
-					currency: record.currency,
+					grossAmountCents: liveGross,
+					netAmountCents: liveNet,
+					currency: target.toLowerCase(),
 					customerEmailMasked: record.customerEmailMasked || 'customer@***',
 					planName: p.planName,
 					firstTouchSource,
@@ -315,7 +319,6 @@ async function hashEmail(email: string): Promise<string> {
 webhooksRoute.post('/:gateway', async (c) => {
 	const gateway = c.req.param('gateway') as PaymentGateway;
 	if (!PAYMENT_GATEWAYS.includes(gateway)) return c.text('Unknown gateway', 404);
-	const extract = EXTRACTORS[gateway];
 
 	const siteId = c.req.query('siteId');
 	if (!siteId) return c.text('siteId required', 400);
@@ -345,7 +348,6 @@ webhooksRoute.post('/:gateway', async (c) => {
 			razorpay: c.env.RAZORPAY_WEBHOOK_SECRET,
 			polar: c.env.POLAR_WEBHOOK_SECRET,
 			paddle: c.env.PADDLE_WEBHOOK_SECRET,
-			lemonsqueezy: c.env.LEMONSQUEEZY_WEBHOOK_SECRET,
 		} satisfies Partial<Record<PaymentGateway, string | undefined>>;
 		if (allowed && Object.hasOwn(legacy, gateway)) secret = legacy[gateway as keyof typeof legacy] ?? '';
 	}
@@ -424,13 +426,14 @@ webhooksRoute.post('/:gateway', async (c) => {
 		}
 	}
 
-	const p = extract(event, c.req.raw.headers);
+	const p = extractPayment(gateway, event, c.req.raw.headers);
 	if (!p) return c.json({ received: true, ignored: true });
 	if (!p.eventId || !p.paymentId) return c.text('Missing event or payment id', 400);
 	const currency = p.currency.toUpperCase();
-	if (currency !== reportingCurrency(site.currency ?? 'USD')) {
-		return c.json({ error: `This site reports ${site.currency}. Payment in ${currency} was not added. Use a separate site for that currency.` }, 422);
+	const usdRates = await loadUsdRates(c.env.DB);
+	if (!isSupportedCurrency(currency, usdRates)) {
+		return c.json({ error: `Unsupported payment currency: ${currency}.` }, 422);
 	}
 
-	return c.json((await recordPayment(c.env, siteId, gateway, p)) === 'duplicate' ? { received: true, deduplicated: true } : { received: true });
+	return c.json((await recordPayment(c.env, siteId, gateway, p, true, usdRates, site.currency ?? undefined)) === 'duplicate' ? { received: true, deduplicated: true } : { received: true });
 });

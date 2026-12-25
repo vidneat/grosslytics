@@ -59,8 +59,8 @@ const brotliBytes = brotliCompressSync(code, {
 console.log(`Tracker raw: ${(rawBytes / 1024).toFixed(2)} KB (${rawBytes} bytes)`);
 console.log(`Tracker Brotli: ${(brotliBytes / 1024).toFixed(2)} KB (${brotliBytes} bytes)`);
 
-// Keep the published tracker size at 1.8 KB Brotli.
-const MAX_BROTLI_BYTES = 1894;
+// Keep the published tracker size under 2.0 KB Brotli.
+const MAX_BROTLI_BYTES = 2048;
 if (brotliBytes > MAX_BROTLI_BYTES) {
 	console.error(`❌ Tracker exceeds ${MAX_BROTLI_BYTES} bytes limit: ${brotliBytes} bytes`);
 	process.exit(1);

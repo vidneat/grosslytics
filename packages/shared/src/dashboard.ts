@@ -63,6 +63,8 @@ export interface DashSource extends DashRow {
 
 export interface DashSale {
 	currency?: string;
+	originalCurrency?: string;
+	originalGross?: number;
 	id: string;
 	email: string;
 	plan: string;
@@ -87,6 +89,21 @@ export interface DashSale {
 	/** Fully refunded: listed in recent sales, excluded from revenue */
 	refunded?: boolean;
 }
+
+export type FunnelStepKind = 'visit' | 'page' | 'goal' | 'payment';
+export interface FunnelStep {
+	label: string;
+	kind: FunnelStepKind;
+	/** Path prefix for 'page' (e.g. '/pricing'), or exact goal name for 'goal' (omit for any goal). */
+	match?: string;
+}
+export const DEFAULT_FUNNEL_STEPS: readonly FunnelStep[] = [
+	{ label: 'Visited', kind: 'visit' },
+	{ label: 'Viewed /pricing', kind: 'page', match: '/pricing' },
+	{ label: 'Reached a goal', kind: 'goal' },
+	{ label: 'Paid', kind: 'payment' },
+];
+export const MAX_FUNNEL_STEPS = 8;
 
 export interface DashboardData {
 	live: boolean;
@@ -130,6 +147,8 @@ export interface DashboardData {
 	/** Same grid for refunds, at the hour the refund happened. */
 	heatRefunds: number[][];
 	funnel: Array<{ label: string; count: number }>;
+	/** Active funnel step definitions for this site (defaults to DEFAULT_FUNNEL_STEPS). */
+	funnelSteps?: FunnelStep[];
 	/** Named goals: people who reached each, how many times, and how many of those people paid in the period */
 	goals: Array<{ key: string; visitors: number; completions: number; buyers: number }>;
 	timeToConvert: Array<{ label: string; share: number }>;

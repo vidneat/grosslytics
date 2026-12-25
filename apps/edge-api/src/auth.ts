@@ -6,6 +6,7 @@ import { redeemLiveTicket, type LiveGrant } from './live-auth.js';
 declare module 'hono' {
 	interface ContextVariableMap {
 		liveGrant: LiveGrant;
+		oauthSites?: Array<{ siteId: string; domain: string }>;
 	}
 }
 
@@ -38,21 +39,38 @@ export async function hasSession(c: Context<{ Bindings: Bindings }>): Promise<bo
 	return !!row;
 }
 
-export async function requestSite(c: Context<{ Bindings: Bindings }>): Promise<string | undefined> {
-	const q = c.req.query('siteId') || (c.req.path.startsWith('/api/mcp') ? c.req.query('site') : undefined);
-	if (q) return q;
-	const m = c.req.path.match(/^\/api\/stats\/sites\/([^/]+)\//);
-	if (m) return m[1];
-	const tok = c.req.path.match(/^\/api\/stats\/tokens\/(\d+)\/revoke$/);
-	if (tok) {
-		const row = await c.env.DB.prepare('SELECT site_id FROM api_tokens WHERE id = ?').bind(Number(tok[1])).first<{ site_id: string }>();
-		return row?.site_id;
+export async function requestSite(c: Context<{ Bindings: Bindings }>): Promise<string | null> {
+	const named = new Set<string>();
+	const add = (x: unknown) => typeof x === 'string' && named.add(x);
+	const decode = (s: string) => {
+		try {
+			return decodeURIComponent(s);
+		} catch {
+			return null;
+		}
+	};
+	add(c.req.query('siteId'));
+	add(c.req.query('site'));
+	const path = c.req.path;
+	const inPath = path.match(/^\/api\/stats\/sites\/([^/]+)\//)?.[1];
+	if (inPath) {
+		const id = decode(inPath);
+		if (!id) return null;
+		add(id);
 	}
-	if (c.req.method === 'POST') {
+	const token = path.match(/^\/api\/stats\/tokens\/([^/]+)\/revoke$/)?.[1];
+	if (token) {
+		const id = decode(token);
+		if (!id) return null;
+		const row = await c.env.DB.prepare('SELECT site_id FROM api_tokens WHERE id = ?').bind(id).first<{ site_id: string }>();
+		if (!row) return null;
+		add(row.site_id);
+	}
+	if (c.req.method !== 'GET') {
 		const body = (await c.req.raw.clone().json().catch(() => null)) as { siteId?: unknown } | null;
-		if (typeof body?.siteId === 'string') return body.siteId;
+		add(body?.siteId);
 	}
-	return undefined;
+	return named.size === 1 ? [...named][0]! : null;
 }
 
 export async function requireToken(

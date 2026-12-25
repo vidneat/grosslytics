@@ -397,20 +397,27 @@ export function Milestones({ steps }: { steps: Array<{ label: string; count: num
 	const max = Math.max(1, ...steps.map((step) => step.count));
 	return (
 		<ol className="tnum space-y-3 px-3">
-			{steps.map((s, idx) => (
-				<li key={s.label}>
-					<div className="mb-1 flex items-baseline justify-between text-[13px]">
-						<span className="text-ink-2">{s.label}</span>
-						<span className={`font-semibold ${idx === steps.length - 1 ? 'text-accent' : 'text-ink'}`}>{num(s.count)}</span>
-					</div>
-					<div className="h-2 overflow-hidden rounded-[4px] bg-band">
-						<div
-							className={`h-full rounded-[4px] ${idx === steps.length - 1 ? 'bg-net' : 'bg-ink/40'}`}
-							style={{ width: `${(s.count / max) * 100}%` }}
-						/>
-					</div>
-				</li>
-			))}
+			{steps.map((s, idx) => {
+				const prev = idx > 0 ? steps[idx - 1]!.count : 0;
+				const rate = prev > 0 && s.count <= prev ? Math.round((s.count / prev) * 100) : null;
+				return (
+					<li key={`${idx}-${s.label}`}>
+						<div className="mb-1 flex items-baseline justify-between text-[13px]">
+							<span className="text-ink-2">{s.label}</span>
+							<span className={`font-semibold ${idx === steps.length - 1 ? 'text-accent' : 'text-ink'}`}>
+								{num(s.count)}
+								{rate !== null && <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-3">{rate}%</span>}
+							</span>
+						</div>
+						<div className="h-2 overflow-hidden rounded-[4px] bg-band">
+							<div
+								className={`h-full rounded-[4px] ${idx === steps.length - 1 ? 'bg-net' : 'bg-ink/40'}`}
+								style={{ width: `${(s.count / max) * 100}%` }}
+							/>
+						</div>
+					</li>
+				);
+			})}
 		</ol>
 	);
 }

@@ -8,9 +8,9 @@ import {
 import {
 	timeToConvertHours,
 	classifySourceCategory,
-	toHourBucket,
 } from './attribution.js';
 import { BeaconSchema } from './schemas.js';
+import { convertMinor, formatMinorDecimal, formatNativeMoney, isSupportedCurrency, minorFxRates, toMinor } from './money.js';
 
 test('fees: calculates Stripe and Razorpay accurately', () => {
 	// Stripe: 2.9% + 30¢ ($100 = 10000 cents -> 290 + 30 = 320 cents fee)
@@ -22,16 +22,18 @@ test('fees: calculates Stripe and Razorpay accurately', () => {
 	const rzpFee = calculateGatewayFee('razorpay', 5000);
 	expect(rzpFee).toBe(100);
 
+	// Non-USD estimated fixed fees convert USD cents into payment currency minor units
+	expect(calculateGatewayFee('stripe', 1500, 'JPY', { JPY: 150 })).toBe(89); // ¥45 ($0.30) + 2.9% of ¥1500 (¥43.5)
+	expect(calculateGatewayFee('stripe', 85000, 'INR', { INR: 85 })).toBe(5015); // ₹25.50 ($0.30) + 2.9% of ₹850 (₹24.65)
+
 	// Email masking
 	expect(maskEmail('alex@grosslytics.com')).toBe('a***@grosslytics.com');
 });
 
-test('attribution: time to convert and hour buckets', () => {
-	// Time to convert in hours
+test('attribution: time to convert', () => {
+	// Time to convert in hours (clamped at 0 for clock skew / imports)
 	expect(timeToConvertHours(1700000000, 1700007200)).toBe(2);
-
-	// Hourly bucket truncation (3600s)
-	expect(toHourBucket(1700003500)).toBe(1700002800);
+	expect(timeToConvertHours(1700007200, 1700000000)).toBe(0);
 });
 
 test('attribution: unmasking source categories', () => {
@@ -44,6 +46,12 @@ test('attribution: unmasking source categories', () => {
 	expect(classifySourceCategory('myclaude-blog.com')).toBe('Referral');
 	expect(classifySourceCategory('instagram.com (in-app)')).toBe('Social (Organic)');
 	expect(classifySourceCategory('google.com')).toBe('Organic Search');
+	expect(classifySourceCategory('yandex.ru')).toBe('Organic Search');
+	expect(classifySourceCategory('x.com')).toBe('Social (Organic)');
+	expect(classifySourceCategory('m.x.com')).toBe('Social (Organic)');
+	for (const host of ['dropbox.com', 'netflix.com', 'wix.com', 'firefox.com', 'directx.com']) {
+		expect(classifySourceCategory(host)).toBe('Referral');
+	}
 	expect(classifySourceCategory('Direct (Shared Link)')).toBe('Direct');
 });
 
@@ -70,4 +78,21 @@ test('schema: validates edge beacon payload', () => {
 	// Invalid event type should fail
 	const invalid = { ...validBeacon, t: 'invalid_event' };
 	expect(v.safeParse(BeaconSchema, invalid).success).toBe(false);
+});
+
+test('money: converts multi-currency and zero-decimal minor units accurately', () => {
+	expect(convertMinor(9200, 'EUR', 'USD', { EUR: 0.92 })).toBe(10000);
+	expect(convertMinor(1500, 'JPY', 'USD', { JPY: 150 })).toBe(1000);
+	expect(convertMinor(10000, 'USD', 'INR', { INR: 85 })).toBe(850000);
+	expect(minorFxRates('EUR').EUR).toBe(1);
+	expect(isSupportedCurrency('EUR')).toBe(true);
+	expect(isSupportedCurrency('JPY')).toBe(true);
+	expect(isSupportedCurrency('XYZ')).toBe(false);
+	expect(isSupportedCurrency('XYZ', { XYZ: 2 })).toBe(true);
+	expect(formatNativeMoney(1500, 'JPY')).toContain('1,500');
+	expect(toMinor('12.34', 'USD')).toBe(1234);
+	expect(toMinor('1500', 'JPY')).toBe(1500);
+	expect(formatMinorDecimal(1234, 'USD')).toBe('12.34');
+	expect(formatMinorDecimal(1500, 'JPY')).toBe('1500');
+	expect(() => convertMinor(100, 'XYZ', 'USD')).toThrow('Unsupported payment currency');
 });

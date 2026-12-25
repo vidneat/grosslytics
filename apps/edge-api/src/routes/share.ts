@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { PublicRevenue } from '@grosslytics/shared/dashboard';
-import { reportingCurrency } from '@grosslytics/shared/money';
+import { minorFxRates, reportingCurrency } from '@grosslytics/shared/money';
+import { loadUsdRates } from '@grosslytics/db-d1';
 import type { Bindings } from '../env.js';
 import { footerAllowed, footerRequired, type FooterSite } from '../footer.js';
 
@@ -25,14 +26,16 @@ shareRoute.get('/:domain', async (c) => {
 	const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) / 1000;
 	const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1) / 1000;
 	const currency = reportingCurrency(site.currency);
+	const fxJson = JSON.stringify(minorFxRates(currency, await loadUsdRates(c.env.DB)));
 	const row = await c.env.DB.prepare(`
-		SELECT SUM(reported_net) AS net
-		FROM reported_payments
-		WHERE site_id = ? AND upper(currency) = ? AND created_at >= ? AND created_at < ?
-		  AND reported_status IN ('succeeded', 'refunded')
-		HAVING COUNT(DISTINCT CASE WHEN reported_status = 'succeeded' AND reported_gross > 0 THEN NULLIF(customer_email_hash, '') END) >= 5
+		WITH fx AS (SELECT key AS cur, CAST(value AS REAL) AS rate FROM json_each(?2))
+		SELECT SUM(CAST(ROUND(p.reported_net * fx.rate) AS INTEGER)) AS net
+		FROM reported_payments p JOIN fx ON fx.cur = upper(p.currency)
+		WHERE p.site_id = ?1 AND p.created_at >= ?3 AND p.created_at < ?4
+		  AND p.reported_status IN ('succeeded', 'refunded')
+		HAVING COUNT(DISTINCT CASE WHEN p.reported_status = 'succeeded' AND p.reported_gross > 0 THEN NULLIF(p.customer_email_hash, '') END) >= 5
 	`)
-		.bind(site.site_id, currency, start, end)
+		.bind(site.site_id, fxJson, start, end)
 		.first<{ net: number }>();
 	return c.json({
 		month: new Date(start * 1000).toISOString().slice(0, 7),

@@ -2,16 +2,15 @@ import { Hono } from 'hono';
 import * as v from 'valibot';
 import { DashboardQuerySchema } from '@grosslytics/shared/schemas';
 import { isTimeZone } from '@grosslytics/shared/attribution';
-import { D1StorageAdapter, queryDashboard, siteRange } from '@grosslytics/db-d1';
-import { DASH_RANGES, RETENTION_DAYS, type DashFilter } from '@grosslytics/shared/dashboard';
+import { D1StorageAdapter, loadUsdRates, queryDashboard, siteRange } from '@grosslytics/db-d1';
+import { DASH_RANGES, MAX_FUNNEL_STEPS, RETENTION_DAYS, type DashFilter } from '@grosslytics/shared/dashboard';
 import { MAX_CUSTOM_DAYS } from '@grosslytics/shared/attribution';
 import type { AttributionModel } from '@grosslytics/shared/types';
 import type { Bindings } from '../env.js';
 import { hashToken, newTokenSecret } from '../auth.js';
-import { REPORTING_CURRENCIES } from '@grosslytics/shared/money';
+import { formatMinorDecimal, isSupportedCurrency, REPORTING_CURRENCIES } from '@grosslytics/shared/money';
 import { FOOTER_SNIPPET, PAYMENT_GATEWAYS } from '@grosslytics/shared/constants';
 import { extractPayment, recordPayment } from './webhooks.js';
-import { reportingCurrency } from '@grosslytics/shared/money';
 import { footerRequired, verifyFooter } from '../footer.js';
 import { isDnsHostname } from '../domains.js';
 import { encryptSiteSecret, hasSiteSecretsKey } from '../site-secrets.js';
@@ -202,6 +201,38 @@ statsRoute.post('/sites/:id/timezone', async (c) => {
 	return c.json({ ok: true });
 });
 
+const FunnelBody = v.object({
+	steps: v.pipe(
+		v.array(
+			v.object({
+				label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
+				kind: v.picklist(['visit', 'page', 'goal', 'payment']),
+				match: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
+			}),
+		),
+		v.check((steps) => steps.length === 0 || (steps.length >= 2 && steps.length <= MAX_FUNNEL_STEPS)),
+	),
+});
+
+// POST /api/stats/sites/:id/funnel {steps} - save custom sequential funnel steps (empty array resets to default)
+statsRoute.post('/sites/:id/funnel', async (c) => {
+	const parsed = v.safeParse(FunnelBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: `Define between 2 and ${MAX_FUNNEL_STEPS} funnel steps, or pass an empty list to reset.` }, 400);
+	const id = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(id).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const steps = parsed.output.steps.map((s) => ({
+		label: s.label,
+		kind: s.kind,
+		...(s.kind === 'page' ? { match: s.match ? (s.match.startsWith('/') ? s.match : `/${s.match}`) : '/' } : s.kind === 'goal' && s.match ? { match: s.match } : {}),
+	}));
+	await (steps.length === 0
+		? c.env.DB.prepare('DELETE FROM site_funnels WHERE site_id = ?').bind(id)
+		: c.env.DB.prepare('INSERT INTO site_funnels (site_id, steps_json) VALUES (?, ?) ON CONFLICT (site_id) DO UPDATE SET steps_json = excluded.steps_json').bind(id, JSON.stringify(steps))
+	).run();
+	return c.json({ ok: true, steps });
+});
+
 // POST /api/stats/sites/:id/retention {days} - delete this site's raw events after that many days (the daily cron does it); 0 keeps them forever
 statsRoute.post('/sites/:id/retention', async (c) => {
 	const { days } = (await c.req.json().catch(() => ({}))) as { days?: unknown };
@@ -353,7 +384,7 @@ statsRoute.get('/ai-crawls', async (c) => {
 	const q = await panelRange(c.env.DB, c.req.query());
 	if (!q) return c.json({ error: 'siteId required; a custom range needs from and to (YYYY-MM-DD)' }, 400);
 	const { siteId, start, end } = q;
-	const where = "FROM ai_crawls WHERE site_id = ?1 AND day >= date(?2, 'unixepoch') AND day <= date(?3, 'unixepoch')";
+	const where = "FROM ai_crawls WHERE site_id = ?1 AND day >= date(?2, 'unixepoch') AND day <= date(?3 - 1, 'unixepoch')";
 	const [bots, pages] = await c.env.DB.batch<{ k: string; hits: number }>([
 		c.env.DB.prepare(`SELECT bot AS k, SUM(hits) AS hits ${where} GROUP BY bot ORDER BY hits DESC LIMIT 20`).bind(siteId, start, end),
 		c.env.DB.prepare(`SELECT path AS k, SUM(hits) AS hits ${where} GROUP BY path ORDER BY hits DESC LIMIT 20`).bind(siteId, start, end),
@@ -418,21 +449,21 @@ statsRoute.post('/sites/:id/import/stripe', async (c) => {
 	const page = (await res.json().catch(() => null)) as { data?: any[]; has_more?: boolean } | null;
 	if (!res.ok || !Array.isArray(page?.data)) return c.json({ error: `Stripe could not list ${kind} (${res.status}). Check the key and its read permissions.` }, 400);
 
-	const currency = reportingCurrency(site.currency ?? 'USD');
+	const usdRates = await loadUsdRates(c.env.DB);
 	let imported = 0;
 	let skipped = 0;
 	for (const obj of page.data) {
 		if (ledger) {
-			if (obj.currency?.toUpperCase() === currency) await saveStripeActivity(c.env.DB, siteId, kind === 'charges' ? 'charge' : 'refund', obj, observedAt);
+			if (obj.currency && isSupportedCurrency(obj.currency, usdRates)) await saveStripeActivity(c.env.DB, siteId, kind === 'charges' ? 'charge' : 'refund', obj, observedAt);
 			continue;
 		}
 		const type = kind === 'sessions' ? 'checkout.session.completed' : 'invoice.paid';
 		const p = extractPayment('stripe', { id: `import:revenue-v2:${obj.id}`, type, data: { object: obj } }, new Headers());
-		if (!p || p.currency.toUpperCase() !== currency) {
+		if (!p || !isSupportedCurrency(p.currency, usdRates)) {
 			skipped++;
 			continue;
 		}
-		if ((await recordPayment(c.env, siteId, 'stripe', p, false)) === 'recorded') imported++;
+		if ((await recordPayment(c.env, siteId, 'stripe', p, false, usdRates)) === 'recorded') imported++;
 		else skipped++;
 	}
 	const last = page.data.at(-1)?.id as string | undefined;
@@ -449,30 +480,31 @@ statsRoute.get('/sites/:id/stripe-audit', async (c) => {
 	if (!q || (after && !cursor)) return c.json({ error: 'Invalid audit range or cursor.' }, 400);
 	const site = await new D1StorageAdapter(c.env.DB).getSite(siteId);
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
-	const currency = reportingCurrency(site.currency ?? 'USD');
 	const { start, end } = await siteRange(c.env.DB, siteId, q.range, undefined, q.custom);
 	const { results } = await c.env.DB.prepare(
-		`SELECT p.created_at, p.payment_id,
+		`SELECT p.created_at, p.payment_id, upper(p.currency) AS currency,
 		 (SELECT group_concat(reference_id) FROM payment_references WHERE site_id = p.site_id AND gateway = p.gateway AND payment_id = p.payment_id) AS stripe_references,
 		 json_extract(details, '$.charge_ids') AS charge_ids, json_extract(details, '$.refund_ids') AS refund_ids,
 		 charged_cents, charged_cents - gross_amount_cents AS original_tax_cents, refunded_cents,
 		 reported_fee, fee_source, reported_gross, reported_net, reported_status, first_touch_source, attribution_reason
-		 FROM reported_payments p WHERE site_id = ?1 AND gateway = 'stripe' AND upper(currency) = ?2
-		 AND created_at >= ?3 AND created_at < ?4 AND reported_status IN ('succeeded', 'refunded')
-		 AND (created_at, payment_id) > (?5, ?6)
+		 FROM reported_payments p WHERE site_id = ?1 AND gateway = 'stripe'
+		 AND created_at >= ?2 AND created_at < ?3 AND reported_status IN ('succeeded', 'refunded')
+		 AND (created_at, payment_id) > (?4, ?5)
 		 ORDER BY created_at, payment_id LIMIT 501`,
-	).bind(siteId, currency, start, end, cursor ? Number(cursor[1]) : start, cursor?.[2] ?? '').all<{
-		created_at: number; payment_id: string; stripe_references: string | null; charge_ids: string | null; refund_ids: string | null;
+	).bind(siteId, start, end, cursor ? Number(cursor[1]) : start, cursor?.[2] ?? '').all<{
+		created_at: number; payment_id: string; currency: string; stripe_references: string | null; charge_ids: string | null; refund_ids: string | null;
 		charged_cents: number; original_tax_cents: number; refunded_cents: number; reported_fee: number; fee_source: string;
 		reported_gross: number; reported_net: number; reported_status: string; first_touch_source: string; attribution_reason: string | null;
 	}>();
 	const page = results.slice(0, 500);
 	const last = page.at(-1);
-	const decimal = (cents: number) => (cents / 100).toFixed(2);
-	const rows = page.map((p) => [
-		new Date(p.created_at * 1000).toISOString(), p.payment_id, p.stripe_references ?? '', p.charge_ids ?? '', p.refund_ids ?? '', currency,
-		decimal(p.charged_cents), decimal(p.original_tax_cents), decimal(p.refunded_cents), decimal(p.reported_fee), p.fee_source,
-		decimal(p.reported_gross), decimal(p.reported_net), p.reported_status, p.first_touch_source, p.attribution_reason ?? '',
-	]);
+	const rows = page.map((p) => {
+		const d = (cents: number) => formatMinorDecimal(cents, p.currency);
+		return [
+			new Date(p.created_at * 1000).toISOString(), p.payment_id, p.stripe_references ?? '', p.charge_ids ?? '', p.refund_ids ?? '', p.currency,
+			d(p.charged_cents), d(p.original_tax_cents), d(p.refunded_cents), d(p.reported_fee), p.fee_source,
+			d(p.reported_gross), d(p.reported_net), p.reported_status, p.first_touch_source, p.attribution_reason ?? '',
+		];
+	});
 	return c.json({ rows, next: last && results.length > 500 ? `${last.created_at}:${last.payment_id}` : null }, 200, { 'Cache-Control': 'no-store' });
 });

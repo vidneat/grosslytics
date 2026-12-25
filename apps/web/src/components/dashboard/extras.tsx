@@ -202,11 +202,12 @@ export function parseAdSpendCsv(text: string): { rows: Array<{ date: string; sou
 	text.split(/\r?\n/).forEach((line, i) => {
 		if (!line.trim()) return;
 		// Quoted cells may contain the separator ("$1,200"), so split outside quotes only
-		const cells = [...line.matchAll(/\s*(?:"([^"]*)"|([^,;\t]*))\s*(?:[,;\t]|$)/g)].map((m) => (m[1] ?? m[2] ?? '').trim()).slice(0, 3);
+		const cells = [...line.matchAll(/(?:^|[,;\t]) *(?:"([^"]*)"|([^,;\t]*)) */g)].map((m) => (m[1] ?? m[2] ?? '').trim());
 		const [date = '', source = '', amount = ''] = cells;
 		if (i === 0 && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return; // header row
-		const value = Number(amount.replace(/[^0-9.-]/g, ''));
-		if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !source || !amount || !Number.isFinite(value) || value < 0) errors.push(`Line ${i + 1}: expected YYYY-MM-DD, source, amount`);
+		const cleaned = amount.replace(/^[£€¥₹$\s]+|[£€¥₹$\s]+$/g, '').replace(/,/g, '');
+		const value = /^\d+(?:\.\d+)?$/.test(cleaned) ? Number(cleaned) : Number.NaN;
+		if (cells.length !== 3 || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !source || !Number.isFinite(value) || value < 0) errors.push(`Line ${i + 1}: expected YYYY-MM-DD, source, amount`);
 		else rows.push({ date, source: source.slice(0, 512), amountCents: Math.round(value * 100) });
 	});
 	return { rows, errors };

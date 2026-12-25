@@ -9,4 +9,3 @@ preview_urls = false
 [assets]
 binding = "ASSETS"
 directory = "./dist/client"
-run_worker_first = ["/*", "!/g.js", "!/c.js", "!/theme.js", "!/favicon.svg", "!/apple-touch-icon.png", "!/_astro/*"]

@@ -10,7 +10,7 @@ import { webhooksRoute } from './routes/webhooks.js';
 import { shareRoute } from './routes/share.js';
 import { mcpRoute } from './mcp.js';
 import { authRoute } from './routes/auth.js';
-import { cleanup, handleQueueBatch, pruneEvents, retentionRounds } from './consumer.js';
+import { cleanup, handleQueueBatch, pruneEvents, refreshFxRates, retentionRounds } from './consumer.js';
 import type { Bindings, IngestMessage } from './env.js';
 import { migrateSiteSecrets } from './site-secrets.js';
 
@@ -57,8 +57,12 @@ export default {
 		return handleQueueBatch(batch, env);
 	},
 	async scheduled(_event: ScheduledController, env: Bindings): Promise<void> {
-		await cleanup(env.DB);
-		await migrateSiteSecrets(env);
-		await pruneEvents(env.DB, retentionRounds(env, 10));
+		const run = async (step: string, fn: () => Promise<unknown>) => {
+			try { await fn(); } catch (err) { console.error(`Daily cron ${step} failed`, err); }
+		};
+		await run('cleanup', () => cleanup(env.DB));
+		await run('fx', () => refreshFxRates(env.DB));
+		await run('secrets', () => migrateSiteSecrets(env));
+		await run('retention', () => pruneEvents(env.DB, retentionRounds(env, 10)));
 	},
 };

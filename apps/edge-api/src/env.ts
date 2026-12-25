@@ -13,7 +13,6 @@ export interface Bindings {
 	RAZORPAY_WEBHOOK_SECRET?: string;
 	POLAR_WEBHOOK_SECRET?: string;
 	PADDLE_WEBHOOK_SECRET?: string;
-	LEMONSQUEEZY_WEBHOOK_SECRET?: string;
 	/** Bearer token for /api/stats and /api/mcp (`wrangler secret put API_TOKEN`) */
 	API_TOKEN?: string;
 	/** "1" on free self-hosted installs: a site's dashboard opens once its homepage links to grosslytics.com (footer.ts) */

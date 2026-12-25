@@ -9,6 +9,7 @@ export async function saveStripeActivity(db: D1Database, siteId: string, kind: '
 	const id = stripeId(obj);
 	const charge = kind === 'refund' ? stripeId(obj.charge) : id;
 	const reference = stripeId(obj.payment_intent) || charge;
+	const invoice = kind === 'refund' ? '' : stripeId(obj.invoice);
 	const currency = obj.currency?.toLowerCase?.();
 	const amount = kind === 'charge' ? obj.amount_captured : kind === 'snapshot' ? obj.amount_refunded : obj.status === 'succeeded' ? obj.amount : 0;
 	if (!id || !reference || typeof currency !== 'string' || !/^[a-z]{3}$/.test(currency)
@@ -16,19 +17,32 @@ export async function saveStripeActivity(db: D1Database, siteId: string, kind: '
 		|| (kind === 'charge' && (!obj.paid || !obj.captured))
 		|| (kind === 'refund' && !['succeeded', 'pending', 'failed', 'canceled', 'requires_action'].includes(obj.status))) return false;
 
-	await db.prepare(
-		`INSERT INTO stripe_activity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT (site_id, stripe_id, kind) DO UPDATE SET
-		   reference_id = excluded.reference_id, charge_id = excluded.charge_id, amount_cents = excluded.amount_cents,
-		   fee_cents = COALESCE(excluded.fee_cents, stripe_activity.fee_cents),
-		   created_at = excluded.created_at, observed_at = excluded.observed_at
-		 WHERE (excluded.observed_at > stripe_activity.observed_at
-		   OR (excluded.observed_at = stripe_activity.observed_at AND (
-		     excluded.amount_cents = stripe_activity.amount_cents
-		     OR (excluded.kind = 'snapshot' AND excluded.amount_cents > stripe_activity.amount_cents)
-		   )))`,
-	).bind(siteId, id, reference, charge, currency, kind, amount, stripeFee(obj.balance_transaction, currency), kind === 'snapshot' ? observedAt : obj.created,
-		observedAt * 10 + (kind !== 'refund' ? 0 : obj.status === 'succeeded' ? 1 : ['failed', 'canceled'].includes(obj.status) ? 2 : 0),
-	).run();
+	const statements = [
+		db.prepare(
+			`INSERT INTO stripe_activity VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (site_id, stripe_id, kind) DO UPDATE SET
+			   reference_id = excluded.reference_id, charge_id = excluded.charge_id, amount_cents = excluded.amount_cents,
+			   fee_cents = COALESCE(excluded.fee_cents, stripe_activity.fee_cents),
+			   created_at = excluded.created_at, observed_at = excluded.observed_at
+			 WHERE (excluded.observed_at > stripe_activity.observed_at
+			   OR (excluded.observed_at = stripe_activity.observed_at AND (
+			     excluded.amount_cents = stripe_activity.amount_cents
+			     OR (excluded.kind = 'snapshot' AND excluded.amount_cents > stripe_activity.amount_cents)
+			   )))`,
+		).bind(siteId, id, reference, charge, currency, kind, amount, stripeFee(obj.balance_transaction, currency), kind === 'snapshot' ? observedAt : obj.created,
+			observedAt * 10 + (kind !== 'refund' ? 0 : obj.status === 'succeeded' ? 1 : ['failed', 'canceled'].includes(obj.status) ? 2 : 0),
+		),
+	];
+	if (invoice) {
+		for (const ref of new Set([reference, charge])) {
+			if (ref && ref !== invoice) {
+				statements.push(
+					db.prepare("INSERT INTO payment_references (site_id, gateway, reference_id, payment_id) VALUES (?, 'stripe', ?, ?) ON CONFLICT DO NOTHING")
+						.bind(siteId, ref, invoice),
+				);
+			}
+		}
+	}
+	await db.batch(statements);
 	return true;
 }

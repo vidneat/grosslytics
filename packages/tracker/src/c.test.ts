@@ -26,6 +26,7 @@ class ClickElement {
 
 test('served click tracker skips editable and private regions and uses explicit labels', () => {
 	const sent: { el: string; dead: number; rage: number }[] = [];
+	const sources: string[] = [];
 	let click: (event: { target: ClickElement; composedPath: () => ClickElement[] }) => void;
 	const globals = {
 		window: {},
@@ -40,7 +41,9 @@ test('served click tracker skips editable and private regions and uses explicit 
 		Element: ClickElement,
 		getComputedStyle: () => ({ cursor: 'auto' }),
 		fetch: (_: string, options: { body: string }) => {
-			sent.push(JSON.parse(JSON.parse(options.body).meta));
+			const payload = JSON.parse(options.body);
+			sources.push(payload.src);
+			sent.push(JSON.parse(payload.meta));
 			return Promise.resolve();
 		},
 	};
@@ -57,6 +60,7 @@ test('served click tracker skips editable and private regions and uses explicit 
 	click!({ target: hiddenButton, composedPath: () => [hiddenButton, privateSection] });
 	click!({ target: button, composedPath: () => [button] });
 	click!({ target: unlabeled, composedPath: () => [unlabeled] });
+	expect(sources).toEqual(['', '']);
 	expect(sent).toEqual([
 		{ el: 'Compare plans', dead: 0, rage: 0 },
 		{ el: 'button', dead: 0, rage: 0 },

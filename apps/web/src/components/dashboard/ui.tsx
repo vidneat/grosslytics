@@ -26,9 +26,8 @@ export function GrosslyticsMark({ size = 16, label, subtle = false }: { size?: n
 	);
 }
 
-/** Site favicon (or emoji flag / Direct glyph), falling back to a warm ledger monogram tile if the image fails. */
+/** Source icon: emoji flag, device/channel glyph, or a warm ledger monogram tile (no third-party favicon requests). */
 export function SourceIcon({ icon, label, size = 16 }: { icon?: string; label: string; size?: number }) {
-	const [failed, setFailed] = useState(false);
 	const box = { width: size, height: size };
 	if (icon && /\p{Regional_Indicator}/u.test(icon)) return <span className="inline-block text-center leading-none" style={{ ...box, fontSize: size - 2 }} aria-hidden="true">{icon}</span>;
 	if (icon && icon in GLYPHS) {
@@ -39,19 +38,7 @@ export function SourceIcon({ icon, label, size = 16 }: { icon?: string; label: s
 		const Glyph = /typed|bookmark/i.test(label) ? Bookmark : /checkout/i.test(label) ? CreditCard : Share2;
 		return <span className="inline-flex items-center justify-center rounded-[4px] bg-band text-ink-2 ring-1 ring-line" style={box} aria-hidden="true"><Glyph size={size - 5} strokeWidth={2} /></span>;
 	}
-	if (failed) return <span className="inline-flex items-center justify-center rounded-[4px] bg-band font-mono text-[10px] font-semibold text-ink-2 ring-1 ring-line" style={box} aria-hidden="true">{label[0]?.toUpperCase()}</span>;
-	// shortcut: favicons load from DuckDuckGo, which sees which domains a dashboard shows; proxy and cache them on the edge API before real customer data is displayed.
-	return (
-		<img
-			src={`https://icons.duckduckgo.com/ip3/${icon}.ico`}
-			alt=""
-			width={size}
-			height={size}
-			loading="lazy"
-			className="rounded-[4px]"
-			onError={() => setFailed(true)}
-		/>
-	);
+	return <span className="inline-flex items-center justify-center rounded-[4px] bg-band font-mono text-[10px] font-semibold text-ink-2 ring-1 ring-line" style={box} aria-hidden="true">{label[0]?.toUpperCase()}</span>;
 }
 
 /** Percent change chip. `goodWhenUp` flips the colour for metrics where down is good. */
@@ -67,20 +54,6 @@ export function Delta({ now, before, goodWhenUp = true }: { now: number; before:
 			{Math.abs(pct).toFixed(1)}%
 			<span className="sr-only">{up ? 'up' : 'down'} vs previous period</span>
 		</span>
-	);
-}
-
-export function Sparkline({ values, active }: { values: number[]; active?: boolean }) {
-	const w = 72;
-	const h = 22;
-	const max = Math.max(...values, 1);
-	const min = Math.min(...values);
-	const flat = max - min < max * 0.02;
-	const pts = values.map((v, i) => `${((i / Math.max(1, values.length - 1)) * w).toFixed(2)},${(flat ? h / 2 : h - 2 - ((v - min) / (max - min)) * (h - 4)).toFixed(2)}`).join(' ');
-	return (
-		<svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true" className="overflow-visible">
-			<polyline points={pts} fill="none" stroke={active ? 'var(--accent)' : 'var(--ink-3)'} strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
-		</svg>
 	);
 }
 

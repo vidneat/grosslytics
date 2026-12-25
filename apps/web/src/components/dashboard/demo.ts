@@ -331,7 +331,7 @@ export const SALES = [
 	{ id: 's3', email: 'j***@acme.dev', plan: 'Team · monthly', gross: 249_00, gateway: 'Paddle', country: 'DE', city: 'Berlin', ago: '1 h ago', first: 'news.ycombinator.com', last: 'google.com', firstIcon: 'news.ycombinator.com', lastIcon: 'google.com', days: 9, journey: [] },
 	{ id: 's4', email: 's***@proton.me', plan: 'Pro · monthly', gross: 99_00, gateway: 'Polar', country: 'GB', city: 'London', ago: '2 h ago', first: 'perplexity.ai (AI)', last: 'perplexity.ai (AI)', firstIcon: 'perplexity.ai', lastIcon: 'perplexity.ai', days: 1, journey: [] },
 	{ id: 's5', email: 'k***@outlook.com', plan: 'Pro · monthly', gross: 99_00, gateway: 'Stripe', country: 'CA', city: 'Toronto', ago: '3 h ago', first: 'x.com (in-app)', last: 'Direct (Shared Link)', firstIcon: 'x.com', lastIcon: '', days: 6, journey: [] },
-	{ id: 's6', email: 'r***@studio.io', plan: 'Pro · yearly · renewal', gross: 990_00, gateway: 'Lemon Squeezy', country: 'US', city: 'New York', ago: '5 h ago', first: 'google.com', last: 'google.com', firstIcon: 'google.com', lastIcon: 'google.com', days: 371, journey: [] },
+	{ id: 's6', email: 'r***@studio.io', plan: 'Pro · yearly · renewal', gross: 990_00, gateway: 'Dodo Payments', country: 'US', city: 'New York', ago: '5 h ago', first: 'google.com', last: 'google.com', firstIcon: 'google.com', lastIcon: 'google.com', days: 371, journey: [] },
 ];
 
 const AGO_MIN = [4, 18, 60, 120, 180, 300];

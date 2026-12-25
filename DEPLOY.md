@@ -211,10 +211,6 @@ bunx wrangler secret put POLAR_WEBHOOK_SECRET
 bunx wrangler secret put PADDLE_WEBHOOK_SECRET
 ```
 
-```bash
-bunx wrangler secret put LEMONSQUEEZY_WEBHOOK_SECRET
-```
-
 You get each value in step 11, when you create the webhook in that gateway's dashboard. For multiple sites, configure a separate webhook endpoint and signing secret for each site under Settings → Payment webhooks. Legacy environment secrets apply to the only site in a single-site install. With multiple sites, set `WEBHOOK_SITE_ID` to the intended site before using environment secrets.
 
 Per-site credentials use AES-GCM encryption with a separate Worker secret. The installer creates the key and preserves it on updates. For manual deployments, generate a 32-byte hex key with `openssl rand -hex 32`, store it securely, and enter it through `bunx wrangler secret put SITE_SECRETS_KEY`. Preserve this key for the lifetime of the stored credentials. Existing plaintext values are encrypted when used and in nightly batches.
@@ -277,11 +273,10 @@ Use `https://grosslytics.com/api/webhooks/<gateway>?siteId=<your site id>`. `sit
 | Razorpay | `/razorpay` | `payment.captured` |
 | Polar | `/polar` | `order.paid` |
 | Paddle | `/paddle` | `transaction.completed`, `adjustment.created`, `adjustment.updated` |
-| LemonSqueezy | `/lemonsqueezy` | `order_created`, `subscription_payment_success` |
 
 Copy each signing secret into step 8. `invoice_payment.paid` connects modern Stripe invoice IDs to their PaymentIntent IDs so refunds can arrive in either order. For Stripe, select the individual refund events to track the final status of full and partial refunds. Import Stripe history to fill in actual fees and past refunds. Approved full Paddle refunds continue to use the existing refund flow.
 
-**How sales get linked to visitors:** the tracker tags Stripe links with `client_reference_id`, Polar links with `reference_id`, and LemonSqueezy links with `checkout[custom][visitor_id]`. Paddle and Razorpay require their checkout SDK or server integration; adding a URL parameter alone does not attach metadata. For checkouts created in code, pass the visitor ID yourself:
+**How sales get linked to visitors:** the tracker tags Stripe links with `client_reference_id` and Polar links with `reference_id`. Paddle and Razorpay require their checkout SDK or server integration; adding a URL parameter alone does not attach metadata. For checkouts created in code, pass the visitor ID yourself:
 
 - Stripe: `client_reference_id`
 - Razorpay: `notes.visitor_id`

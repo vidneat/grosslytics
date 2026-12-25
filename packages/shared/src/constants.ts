@@ -36,7 +36,6 @@ export const PAYMENT_GATEWAYS = [
 	'razorpay',
 	'polar',
 	'paddle',
-	'lemonsqueezy',
 	'gumroad',
 	'paypal',
 	'cashfree',

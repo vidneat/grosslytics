@@ -30,12 +30,11 @@ Before any event is serialized or sent:
 
 ## 4. Checkout Link Decoration ([`packages/tracker/src/g.ts`](./packages/tracker/src/g.ts))
 
-`g.js` appends the anonymous `vid` **only** to `https:` links whose exact hostname matches one of five checkout providers, and **never** overwrites an existing parameter:
+`g.js` appends the anonymous `vid` **only** to `https:` links whose exact hostname matches one of four checkout providers, and **never** overwrites an existing parameter:
 
 - `buy.stripe.com`, `checkout.stripe.com` → `client_reference_id`
 - `polar.sh`, `buy.polar.sh` → `reference_id`
 - `checkout.dodopayments.com` → `metadata_visitor_id`
-- `*.lemonsqueezy.com` → `checkout[custom][visitor_id]`
 - `gumroad.com`, `*.gumroad.com` → `visitor_id`
 
 ## 5. Opt-In Click Map ([`packages/tracker/src/c.ts`](./packages/tracker/src/c.ts))

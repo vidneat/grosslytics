@@ -48,6 +48,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 	// Hosted Cloud: customers sign up with an email instead of an owner password
 	const [cloud, setCloud] = useState(false);
 	const [hosted, setHosted] = useState(false);
+	const [cloudActive, setCloudActive] = useState<boolean | null>(null);
 	const [hasSession, setHasSession] = useState(false);
 	const [sites, setSites] = useState<SiteInfo[] | null>(null);
 	const [domain, setDomain] = useState('');
@@ -73,20 +74,29 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			setToken(t);
 			setSites(r.sites);
 		});
+	const nextOAuth = () => {
+		const next = new URLSearchParams(location.search).get('next');
+		return next && next.startsWith('/oauth/authorize?') ? next : null;
+	};
 	// Ask this site's own API whether to show "set a password", "sign in", or the sites; no API here means the remote form
 	const probe = () =>
 		fetch(`${location.origin}/api/auth/status`, { cache: 'no-store' })
 			.then((r) => (r.ok ? r.json() : Promise.reject()))
-			.then((s: { passwordSet?: boolean; signedIn: boolean; cloud?: boolean; hosted?: boolean }) => {
+			.then((s: { passwordSet?: boolean; signedIn: boolean; cloud?: boolean; hosted?: boolean; account?: { active?: boolean } | null }) => {
 				setCloud(!!s.cloud);
 				setHosted(!!s.hosted);
+				setCloudActive(typeof s.account?.active === 'boolean' ? s.account.active : null);
 				setHasSession(s.signedIn);
 				if (wantsSignup) {
 					setMode(s.cloud ? 'signup' : 'cloud-unavailable');
 					return;
 				}
 				setMode(s.cloud || s.passwordSet ? 'login' : 'setup');
-				if (s.signedIn) loadSites(location.origin, '');
+				if (s.signedIn) {
+					const next = nextOAuth();
+					if (next) return void location.replace(next);
+					loadSites(location.origin, '');
+				}
 			}, () => setMode(wantsSignup ? 'cloud-unavailable' : 'remote'));
 	useEffect(() => {
 		if (start?.token) loadSites();
@@ -103,6 +113,11 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 				setVerifyingEmail(true);
 				return;
 			}
+			if (path === 'signup') {
+				setCloudActive(false);
+			} else if (path === 'login' || path === 'reset') {
+				setCloudActive(null);
+			}
 			if (path === 'signup' || path === 'login' || path === 'reset') saveConnection(null);
 			const url = new URL(location.href);
 			if (url.searchParams.has('signup')) {
@@ -113,6 +128,8 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			setCode('');
 			setSetupKey('');
 			setPassword('');
+			const next = nextOAuth();
+			if (next) return void location.replace(next);
 			const r = await apiFetch<{ sites: SiteInfo[] }>({ api: location.origin, token: '' }, '/api/stats/sites');
 			setApi(location.origin);
 			setToken('');
@@ -122,6 +139,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 		run(async () => {
 			if (!token) await logout(api);
 			setHasSession(false);
+			setCloudActive(null);
 			setToken('');
 			setSites(null);
 			setMode(token || !SAME_ORIGIN_API ? 'remote' : 'login');
@@ -147,6 +165,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			}}>Resend code</button>
 		</div>
 	);
+	const needsSubscription = cloud && cloudActive === false;
 	return (
 		<div className="mx-auto max-w-[460px] rounded-xl bg-card p-7 ring-1 ring-line">
 			<div className="mb-5 flex items-center gap-3">
@@ -154,8 +173,8 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 					{mode === 'remote' ? <Plug size={20} aria-hidden="true" /> : <LockKeyhole size={20} aria-hidden="true" />}
 				</span>
 				<div>
-					<h2 className="text-[19px] font-semibold tracking-[-0.02em]">{sites ? (sites.length ? 'Your sites' : 'Add your first website') : TITLES[mode][0]}</h2>
-					<p className="text-[13px] text-ink-2">{sites ? (cloud ? 'Websites in your Grosslytics account.' : 'Websites on this self-hosted installation.') : cloud && mode === 'login' ? 'Your Grosslytics account.' : TITLES[mode][1]}</p>
+					<h2 className="text-[19px] font-semibold tracking-[-0.02em]">{sites ? (sites.length ? 'Your sites' : needsSubscription ? 'Activate your Cloud plan' : 'Add your first website') : TITLES[mode][0]}</h2>
+					<p className="text-[13px] text-ink-2">{sites ? (needsSubscription && !sites.length ? 'Choose a plan below to start adding websites.' : cloud ? 'Websites in your Grosslytics account.' : 'Websites on this self-hosted installation.') : cloud && mode === 'login' ? 'Your Grosslytics account.' : TITLES[mode][1]}</p>
 				</div>
 			</div>
 
@@ -299,7 +318,6 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 
 			{sites && (
 				<div className="space-y-4">
-					{!token && !remote && <CloudBilling />}
 					{sites.length > 0 && (
 						<ul className="space-y-1.5">
 							{sites.map((s) => (
@@ -312,7 +330,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 							))}
 						</ul>
 					)}
-					<form
+					{!needsSubscription && <form
 						className="flex flex-wrap gap-2"
 						onSubmit={(e) => {
 							e.preventDefault();
@@ -324,7 +342,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 							{REPORTING_CURRENCIES.map((code) => <option key={code}>{code}</option>)}
 						</select>
 						<button className="btn btn-primary shrink-0" disabled={busy}>Add site</button>
-					</form>
+					</form>}
 					<div className="flex items-center justify-between border-t border-line pt-3 text-[13px]">
 						{onCancel ? <button type="button" className="text-accent hover:underline" onClick={onCancel}>‹ Back to dashboard</button> : <span />}
 						<button type="button" className="text-ink-2 hover:text-ink hover:underline" disabled={busy} onClick={signOut}>Sign out</button>
@@ -400,7 +418,7 @@ export function InstallSnippet({ siteId, api, inSettings = false }: { siteId: st
 				Already added it? If your site sends a Content-Security-Policy header, add <code className="font-mono text-[12.5px]">{api.replace(/\/$/, '') || origin}</code> to its <code className="font-mono text-[12.5px]">script-src</code> and <code className="font-mono text-[12.5px]">connect-src</code>, or the browser blocks the tracker.
 			</p>
 			<p className="mt-3 text-[13px] text-ink-2">
-				Then point your payment webhooks at <code className="font-mono text-[12.5px]">{api.replace(/\/$/, '')}/api/webhooks/stripe?siteId={siteId}</code> (or razorpay, paddle, polar, lemonsqueezy, dodo, and the rest under Settings → Payment webhooks).
+				Then point your payment webhooks at <code className="font-mono text-[12.5px]">{api.replace(/\/$/, '')}/api/webhooks/stripe?siteId={siteId}</code> (or razorpay, paddle, polar, dodo, and the rest under Settings → Payment webhooks).
 			</p>
 		</section>
 	);
@@ -417,7 +435,7 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 	const [crawlerKey, setCrawlerKey] = useState('');
 	const [copied, setCopied] = useState('');
 	const [error, setError] = useState('');
-	const api = conn.api.replace(/\/$/, '');
+	const api = (conn.api || (typeof location === 'undefined' ? '' : location.origin)).replace(/\/$/, '');
 	const load = () =>
 		apiFetch<{ tokens: ApiToken[] }>(conn, `/api/stats/tokens?siteId=${encodeURIComponent(conn.siteId)}`).then((r) => setTokens(r.tokens), (e: Error) => setError(e.message));
 	useEffect(() => {
@@ -429,6 +447,11 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 	};
 	const copy = (text: string, what: string) => copyText(text).then((ok) => ok && setCopied(what));
 	const mcpUrl = `${api}/api/mcp?site=${conn.siteId}`;
+	const mcpClaude = fresh ? `claude mcp add --transport http grosslytics "${mcpUrl}" --header "Authorization: Bearer ${fresh.token}"` : '';
+	const mcpJson = fresh ? JSON.stringify({ mcpServers: { grosslytics: { url: mcpUrl, headers: { Authorization: `Bearer ${fresh.token}` } } } }, null, 2) : '';
+	const cursorHref = fresh
+		? `cursor://anysphere.cursor-deeplink/mcp/install?name=grosslytics&config=${encodeURIComponent(btoa(JSON.stringify({ url: mcpUrl, headers: { Authorization: `Bearer ${fresh.token}` } })))}`
+		: '';
 
 	return (
 		<section className="mx-auto mt-6 max-w-[640px] rounded-xl bg-card p-5 ring-1 ring-line" aria-label="API tokens">
@@ -444,11 +467,20 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 							<Copy size={13} aria-hidden="true" />{copied === 'token' ? 'Copied' : 'Copy'}
 						</button>
 					</div>
-					<p className="mt-3 text-[12px] text-ink-2">MCP server URL, with the token as <code className="font-mono">Authorization: Bearer …</code>:</p>
+					<p className="mt-3 text-[12px] text-ink-2">Claude Code (one-line MCP setup):</p>
 					<div className="mt-1 flex items-start gap-2">
-						<code className="min-w-0 flex-1 break-all font-mono text-[12.5px] text-ink-2">{mcpUrl}</code>
-						<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copy(mcpUrl, 'url')}>
-							<Copy size={13} aria-hidden="true" />{copied === 'url' ? 'Copied' : 'Copy'}
+						<code className="min-w-0 flex-1 break-all font-mono text-[12px] text-ink-2">{mcpClaude}</code>
+						<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copy(mcpClaude, 'claude')}>
+							<Copy size={13} aria-hidden="true" />{copied === 'claude' ? 'Copied' : 'Copy'}
+						</button>
+					</div>
+					<div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+						<a href={cursorHref} className="btn btn-quiet !px-2.5 !py-1 !text-[12px]">Add to Cursor</a>
+						<button type="button" className="btn btn-quiet !px-2.5 !py-1 !text-[12px]" onClick={() => copy(mcpJson, 'json')}>
+							<Copy size={12} aria-hidden="true" />{copied === 'json' ? 'Copied JSON' : 'Copy MCP JSON'}
+						</button>
+						<button type="button" className="btn btn-quiet !px-2.5 !py-1 !text-[12px]" onClick={() => copy(mcpUrl, 'url')}>
+							<Copy size={12} aria-hidden="true" />{copied === 'url' ? 'Copied URL' : 'Copy MCP URL'}
 						</button>
 					</div>
 				</div>
@@ -511,7 +543,6 @@ export function CloudBilling() {
 
 const GATEWAYS = [
 	['stripe', 'Stripe', 'Developers → Webhooks → your endpoint → Signing secret (whsec_…)'],
-	['lemonsqueezy', 'Lemon Squeezy', 'Settings → Webhooks → the signing secret you chose'],
 	['polar', 'Polar', 'Settings → Webhooks → the endpoint’s secret'],
 	['paddle', 'Paddle', 'Developer tools → Notifications → secret key'],
 	['razorpay', 'Razorpay', 'Settings → Webhooks → the secret you set'],
@@ -523,7 +554,7 @@ const GATEWAYS = [
 ] as const;
 
 /** Per-site payment webhook secrets. Write-only: a saved secret is never shown again, only "Connected". */
-export function PaymentWebhooks({ conn, connected }: { conn: Connection; connected: string[] }) {
+export function PaymentWebhooks({ conn, connected, onChange }: { conn: Connection; connected: string[]; onChange?: (connected: string[]) => void }) {
 	const [saved, setSaved] = useState(connected);
 	const [open, setOpen] = useState<string | null>(null);
 	const [secret, setSecret] = useState('');
@@ -533,7 +564,9 @@ export function PaymentWebhooks({ conn, connected }: { conn: Connection; connect
 	const save = (gateway: string, value: string) =>
 		apiFetch(conn, `/api/stats/sites/${conn.siteId}/secrets`, { method: 'POST', body: JSON.stringify({ gateway, secret: value }) }).then(
 			() => {
-				setSaved((list) => (value ? [...new Set([...list, gateway])] : list.filter((g) => g !== gateway)));
+				const next = value ? [...new Set([...saved, gateway])] : saved.filter((g) => g !== gateway);
+				setSaved(next);
+				onChange?.(next);
 				setOpen(null);
 				setSecret('');
 				setError('');

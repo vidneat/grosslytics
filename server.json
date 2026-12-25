@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.vidneat/grosslytics",
+  "title": "Grosslytics",
+  "description": "Open-source SaaS revenue attribution, true net profit & AI search analytics MCP server.",
+  "websiteUrl": "https://grosslytics.com",
+  "icons": [
+    {
+      "src": "https://grosslytics.com/favicon.svg",
+      "mimeType": "image/svg+xml"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/vidneat/grosslytics",
+    "source": "github"
+  },
+  "version": "0.3.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://grosslytics.com/api/mcp"
+    }
+  ]
+}

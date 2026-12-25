@@ -33,7 +33,7 @@ Most analytics tools count pageviews. Payment dashboards count charges. Neither 
 - **Net profit per channel:** Switch between Gross, Net (after processor fees and refunds), and After fees & ads with one click.
 - **Three attribution models:** First touch, last touch, and 50/50 linear—recalculated live across every panel.
 - **AI Search & unmasked "Direct":** Separates ChatGPT, Perplexity, Claude, Gemini, Copilot, AI crawlers (GPTBot, ClaudeBot, PerplexityBot), and in-app browsers (X, LinkedIn, Instagram, TikTok) instead of burying them in Direct.
-- **10 payment gateways:** Signed webhooks for Stripe, Paddle, Polar, Dodo Payments, Razorpay, Lemon Squeezy, Cashfree, Gumroad, PayPal, and RevenueCat.
+- **9 payment gateways:** Signed webhooks for Stripe, Paddle, Polar, Dodo Payments, Razorpay, Cashfree, Gumroad, PayPal, and RevenueCat.
 - **1.8 KB Brotli, zero cookies:** Line-by-line [Privacy Audit](PRIVACY_AUDIT.md) with automatic PII path redaction and drop-in support for `data-fast-goal`, Plausible, Umami, and DataBull tags.
 - **Built-in MCP server:** Ask Claude Code, Cursor, or Windsurf which channels and pages drive net revenue.
 - **Runs on your Cloudflare account:** Workers, D1, Queues, and Durable Objects—free tier covers most small sites.
@@ -46,7 +46,7 @@ Most analytics tools count pageviews. Payment dashboards count charges. Neither 
 
 ### Buyer journeys, profit waterfall, purchase heatmap & buyers vs. everyone else
 
-<img src="docs/screenshots/sales-profit.png" alt="Grosslytics Recent sales across Stripe, Razorpay, Paddle, Polar and Lemon Squeezy, Where the money goes waterfall showing gross revenue minus fees and ad spend, Time to convert, When buyers buy heatmap, and Buyers vs everyone else comparison" width="100%">
+<img src="docs/screenshots/sales-profit.png" alt="Grosslytics Recent sales across Stripe, Razorpay, Paddle, and Polar, Where the money goes waterfall showing gross revenue minus fees and ad spend, Time to convert, When buyers buy heatmap, and Buyers vs everyone else comparison" width="100%">
 
 ## Quick Start
 
@@ -85,6 +85,21 @@ Grosslytics follows an **open-core** model:
 | **Self-Hosted Commercial** (`$299/yr`) | Proprietary Commercial | Unlimited sites and client installations, no footer credit, commercial rights without AGPL obligations, priority support. |
 | **Hosted Cloud** (from `$7/mo`) | Proprietary Managed SaaS | Multi-tenant managed hosting on [grosslytics.com](https://grosslytics.com/#pricing) with zero Cloudflare maintenance. |
 
+## MCP Server
+
+Connect Claude Code, Cursor, VS Code, Windsurf, or Codex to query revenue attribution over Streamable HTTP MCP:
+
+```bash
+# Hosted Cloud (OAuth 2.1 — opens browser consent)
+claude mcp add --transport http grosslytics https://grosslytics.com/api/mcp
+
+# Self-hosted (per-site read-only gl_pat_ token from /app -> Settings -> API Tokens)
+claude mcp add --transport http grosslytics https://analytics.yourdomain.com/api/mcp \
+  --header "Authorization: Bearer gl_pat_YOUR_TOKEN"
+```
+
+**10 read-only tools** (ranges `24h`, `7d`, `30d`, `90d`, `12m`, or `custom` `from`/`to`, optional `siteId`): `list_sites`, `get_overview`, `query_channel_roas`, `inspect_unmasked_direct`, `get_ai_search_citations`, `get_ai_crawls`, `get_conversion_funnel`, `get_recent_sales`, `get_buyer_journeys`, and `compare_buyer_reading_time`.
+
 ## Supported Payment Gateways
 
 | Provider | Visitor matching |
@@ -94,7 +109,6 @@ Grosslytics follows an **open-core** model:
 | **Polar** | Auto-tagged checkout links (`reference_id`) or `metadata.visitor_id` |
 | **Dodo Payments** | Auto-tagged checkout links (`metadata_visitor_id`) or `metadata.visitor_id` |
 | **Razorpay** | `notes.visitor_id` |
-| **Lemon Squeezy** | Auto-tagged checkout links (`checkout[custom][visitor_id]`) |
 | **Cashfree** | `order_tags.visitor_id` |
 | **Gumroad** | Auto-tagged product links (`?visitor_id=`) |
 | **PayPal** | `purchase_units[].custom_id` |

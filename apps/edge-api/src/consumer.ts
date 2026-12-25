@@ -67,13 +67,37 @@ export async function pruneEvents(db: D1Database, rounds: number, now = Math.flo
 	if (oldestExpiredSeconds > 86400) console.warn('Analytics retention backlog', { oldestExpiredSeconds });
 }
 
-export async function cleanup(db: D1Database, now = Math.floor(Date.now() / 1000)): Promise<void> {
+export async function cleanup(db: D1Database, now = Math.floor(Date.now() / 1000), receiptRounds = 50): Promise<void> {
+	const cutoff = now - RECEIPT_DAYS * 86400;
+	const chunk = 2000;
+	const delReceipts = db.prepare(
+		'DELETE FROM processed_messages WHERE message_id IN (SELECT message_id FROM processed_messages WHERE processed_at < ? ORDER BY processed_at, message_id LIMIT ?)',
+	);
+	for (let i = 0; i < receiptRounds; i++) {
+		const res = await delReceipts.bind(cutoff, chunk).run();
+		if ((res.meta.changes ?? 0) < chunk) break;
+	}
 	await db.batch([
-		db.prepare('DELETE FROM processed_messages WHERE processed_at < ?').bind(now - RECEIPT_DAYS * 86400),
 		db.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM account_sessions WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM live_tickets WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM email_proofs WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM site_crawl_keys WHERE site_id NOT IN (SELECT site_id FROM sites)'),
 	]);
+}
+
+/** Daily best-effort FX sync into `fx_rates` (falls back to built-in rates if offline). */
+export async function refreshFxRates(db: D1Database, fetchImpl: typeof fetch = fetch, now = Math.floor(Date.now() / 1000)): Promise<number> {
+	try {
+		const res = await fetchImpl('https://api.frankfurter.dev/v1/latest?base=USD', { signal: AbortSignal.timeout(5000) });
+		if (!res.ok) return 0;
+		const body = (await res.json()) as { rates?: Record<string, unknown> };
+		const entries = Object.entries(body.rates ?? {}).filter(([k, v]) => /^[A-Z]{3}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v > 0);
+		if (!entries.length) return 0;
+		const stmt = db.prepare('INSERT INTO fx_rates (currency, usd_rate, updated_at) VALUES (?, ?, ?) ON CONFLICT (currency) DO UPDATE SET usd_rate = excluded.usd_rate, updated_at = excluded.updated_at');
+		await db.batch([stmt.bind('USD', 1, now), ...entries.map(([k, v]) => stmt.bind(k, v as number, now))]);
+		return entries.length;
+	} catch {
+		return 0;
+	}
 }

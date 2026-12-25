@@ -40,14 +40,14 @@ if (sid && !w.__glc && !navigator.webdriver) {
 			.replace(/\s+/g, ' ')
 			.trim()
 			.slice(0, 60) || tgt.tagName.toLowerCase();
-		const src = get(() => sessionStorage, 'gl_s') || 'Direct (Typed/Bookmark)'; // the visit's source, kept by g.js
 		const meta = JSON.stringify({ el: label, dead: hit || getComputedStyle(el).cursor === 'pointer' ? 0 : 1, rage: n === 3 ? 1 : 0 });
 		fetch(api, {
 			method: 'POST',
 			keepalive: true,
 			mode: 'no-cors',
 			referrerPolicy: 'strict-origin',
-			body: JSON.stringify({ sid, vid, ses: get(() => sessionStorage, 'gl_ses') || vid, t: 'click', n: analyticsPath(location.pathname), src, ref: '', sd: 0, dur: 0, meta }),
+			// Empty src lets the server inherit the visitor's real source/category without overwriting last-touch attribution.
+			body: JSON.stringify({ sid, vid, ses: get(() => sessionStorage, 'gl_ses') || vid, t: 'click', n: analyticsPath(location.pathname), src: '', ref: '', sd: 0, dur: 0, meta }),
 		}).catch(() => {});
 	}, { capture: true, passive: true });
 }

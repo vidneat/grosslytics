@@ -25,7 +25,8 @@
     "db:migrate:local": "bun scripts/db.ts migrate",
     "db:seed:local": "bun scripts/db.ts seed",
     "db:migrate:remote": "bun scripts/db.ts migrate-remote",
-    "setup": "bun scripts/release.ts --keep-env && bun run --cwd packages/cli build && node packages/cli/dist/index.js install --bundle .release/grosslytics.tgz"
+    "setup": "bun scripts/release.ts --keep-env && bun run --cwd packages/cli build && node packages/cli/dist/index.js install --bundle .release/grosslytics.tgz",
+    "export:community": "bun scripts/export-community.ts --verify"
   },
   "overrides": {
     "esbuild": "0.28.2"
