@@ -100,7 +100,7 @@ export interface SiteInfo {
 	planPaused?: boolean;
 }
 
-type DashQ = { range: DashRange; custom?: DashCustomRange; model: DashModel; mode: DashMode; filters: DashFilter[] };
+type DashQ = { range: DashRange; custom?: DashCustomRange; model: DashModel; mode: DashMode; filters: DashFilter[]; funnelId?: string };
 
 /** `range=…` plus the dates of a custom range, for any stats endpoint. */
 export const rangeQuery = (range: DashRange, custom?: DashCustomRange) => new URLSearchParams({ range, ...(range === 'custom' ? custom : {}) });
@@ -109,6 +109,7 @@ const dashQuery = (q: DashQ) => {
 	const p = rangeQuery(q.range, q.custom);
 	p.set('model', q.model);
 	p.set('mode', q.mode);
+	if (q.funnelId) p.set('funnelId', q.funnelId);
 	for (const f of q.filters) p.set(f.dim, f.value);
 	return p;
 };
@@ -185,16 +186,20 @@ export interface LiveEntry {
 	src: string;
 	at: number;
 	sale?: number;
+	lat?: number;
+	lon?: number;
+	intentScore?: number;
+	intentTier?: 'cold' | 'warm' | 'hot';
 }
 
 /** Owner live feed over the SiteLiveHub WebSocket: presence plus sales. Reconnects with backoff. */
 export function useLiveSocket(conn: Connection | null) {
 	const scope = conn ? JSON.stringify(conn) : '';
 	// `sales` counts every sale message; `entries` keeps only the newest 8, so it can't be used to notice a new sale
-	const [state, setState] = useState<{ scope: string; online: number | null; entries: LiveEntry[]; sales: number }>({ scope, online: null, entries: [], sales: 0 });
+	const [state, setState] = useState<{ scope: string; online: number | null; hot: number; entries: LiveEntry[]; sales: number }>({ scope, online: null, hot: 0, entries: [], sales: 0 });
 	const retry = useRef(0);
 	useEffect(() => {
-		setState({ scope, online: null, entries: [], sales: 0 });
+		setState({ scope, online: null, hot: 0, entries: [], sales: 0 });
 		retry.current = 0;
 		if (!conn) return;
 		let ws: WebSocket | null = null;
@@ -229,8 +234,19 @@ export function useLiveSocket(conn: Connection | null) {
 						const latest = pending;
 						setState((current) => {
 							const sales = current.entries.filter((e) => e.sale);
-							const visits: LiveEntry[] = latest.recentVisitors.map((v: any) => ({ id: `${v.visitorId}-${v.timestamp}`, cc: v.country, city: v.city, page: v.page, src: v.source, at: v.timestamp / 1000 }));
-							return { ...current, scope, online: latest.onlineVisitors, entries: [...sales, ...visits].sort((a, b) => b.at - a.at).slice(0, 8) };
+							const visits: LiveEntry[] = latest.recentVisitors.map((v: any) => ({
+								id: `${v.visitorId}-${v.timestamp}`,
+								cc: v.country,
+								city: v.city,
+								page: v.page,
+								src: v.source,
+								at: v.timestamp / 1000,
+								lat: v.lat,
+								lon: v.lon,
+								intentScore: v.intentScore,
+								intentTier: v.intentTier,
+							}));
+							return { ...current, scope, online: latest.onlineVisitors, hot: latest.hotVisitors ?? 0, entries: [...sales, ...visits].sort((a, b) => b.at - a.at).slice(0, 8) };
 						});
 					}, first ? 0 : 1000);
 					first = false;
@@ -251,5 +267,5 @@ export function useLiveSocket(conn: Connection | null) {
 			ws?.close();
 		};
 	}, [scope]);
-	return state.scope === scope ? state : { online: null, entries: [], sales: 0 };
+	return state.scope === scope ? state : { online: null, hot: 0, entries: [], sales: 0 };
 }

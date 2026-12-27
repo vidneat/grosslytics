@@ -17,9 +17,10 @@ export interface DashCustomRange {
 	from: string;
 	to: string;
 }
-export type DashModel = 'first' | 'last' | 'linear';
+export type DashModel = 'first' | 'last' | 'linear' | 'last_non_direct' | 'time_decay';
 export type DashMode = 'gross' | 'net' | 'profit';
-export type DashDimension = 'source' | 'page' | 'country' | 'device';
+export const DASH_DIMENSIONS = ['source', 'page', 'country', 'device', 'campaign', 'medium', 'category', 'browser', 'os', 'city', 'gateway', 'plan'] as const;
+export type DashDimension = (typeof DASH_DIMENSIONS)[number];
 export interface PublicRevenue {
 	/** Last completed UTC calendar month (YYYY-MM). */
 	month: string;
@@ -59,6 +60,7 @@ export interface DashSource extends DashRow {
 	gross: number;
 	fee: number;
 	ad: number;
+	aiCogs?: number;
 }
 
 export interface DashSale {
@@ -90,12 +92,18 @@ export interface DashSale {
 	refunded?: boolean;
 }
 
-export type FunnelStepKind = 'visit' | 'page' | 'goal' | 'payment';
+export type FunnelStepKind = 'visit' | 'page' | 'goal' | 'scroll' | 'payment';
 export interface FunnelStep {
 	label: string;
 	kind: FunnelStepKind;
-	/** Path prefix for 'page' (e.g. '/pricing'), or exact goal name for 'goal' (omit for any goal). */
+	/** Path prefix for 'page' (e.g. '/pricing'), exact goal name for 'goal', or minimum scroll % ('50') for 'scroll'. */
 	match?: string;
+}
+export interface NamedFunnel {
+	id: string;
+	name: string;
+	isDefault: boolean;
+	steps: FunnelStep[];
 }
 export const DEFAULT_FUNNEL_STEPS: readonly FunnelStep[] = [
 	{ label: 'Visited', kind: 'visit' },
@@ -116,7 +124,7 @@ export interface DashboardData {
 	/** Spend is only attributable to a source, not a page/country/device cohort. */
 	adSpendAvailable: boolean;
 	/** `bounce`: share of visits (0-1) with a single page view and no goal. `sessionSec`: average active reading time per visit. */
-	totals: { visitors: number; gross: number; fee: number; ad: number; revenue: number; sales: number; bounce: number; sessionSec: number };
+	totals: { visitors: number; gross: number; fee: number; ad: number; aiCogs?: number; revenue: number; sales: number; bounce: number; sessionSec: number };
 	prev: { visitors: number; revenue: number; sales: number; bounce: number; sessionSec: number };
 	/** Buckets of `step` seconds starting at `start` (hours for 24h, days otherwise) */
 	series: {
@@ -146,9 +154,13 @@ export interface DashboardData {
 	heat: number[][];
 	/** Same grid for refunds, at the hour the refund happened. */
 	heatRefunds: number[][];
-	funnel: Array<{ label: string; count: number }>;
+	funnel: Array<{ label: string; count: number; revenue?: number }>;
 	/** Active funnel step definitions for this site (defaults to DEFAULT_FUNNEL_STEPS). */
 	funnelSteps?: FunnelStep[];
+	/** Active funnel ID when selected from saved named funnels. */
+	activeFunnelId?: string;
+	/** Saved named funnels for this site. */
+	funnels?: NamedFunnel[];
 	/** Named goals: people who reached each, how many times, and how many of those people paid in the period */
 	goals: Array<{ key: string; visitors: number; completions: number; buyers: number }>;
 	timeToConvert: Array<{ label: string; share: number }>;

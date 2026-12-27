@@ -83,6 +83,7 @@ export async function cleanup(db: D1Database, now = Math.floor(Date.now() / 1000
 		db.prepare('DELETE FROM live_tickets WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM email_proofs WHERE expires_at <= ?').bind(now),
 		db.prepare('DELETE FROM site_crawl_keys WHERE site_id NOT IN (SELECT site_id FROM sites)'),
+		db.prepare('DELETE FROM alert_deliveries WHERE sent_at < ?').bind(now - 90 * 86400),
 	]);
 }
 

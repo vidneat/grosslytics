@@ -1,5 +1,5 @@
 import type { PaymentGateway } from '@grosslytics/shared/types';
-import { PAYMENT_GATEWAYS } from '@grosslytics/shared/constants';
+import { WEBHOOK_GATEWAYS } from '@grosslytics/shared/constants';
 
 const enc = new TextEncoder();
 const TOLERANCE_SEC = 300; // replay window for timestamped signatures
@@ -42,7 +42,7 @@ export async function verifyWebhook(
 	headers: Headers,
 	now = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
-	if (typeof secret !== 'string' || !secret || !PAYMENT_GATEWAYS.includes(gateway)) return false;
+	if (typeof secret !== 'string' || !secret || !(WEBHOOK_GATEWAYS as readonly string[]).includes(gateway)) return false;
 	const key = enc.encode(secret);
 	const fresh = (ts: number) => Number.isFinite(ts) && Math.abs(now - ts) <= TOLERANCE_SEC;
 
@@ -78,6 +78,14 @@ export async function verifyWebhook(
 	}
 
 	if (gateway === 'paypal') return verifyPaypal(secret, body, headers);
+
+	if (gateway === 'lemonsqueezy') {
+		return safeEqual(headers.get('x-signature') || '', hex(await hmac(key, body)));
+	}
+
+	if (gateway === 'creem') {
+		return safeEqual(headers.get('creem-signature') || '', hex(await hmac(key, body)));
+	}
 
 	if (gateway === 'gumroad') return false; // checked by URL key in the route
 

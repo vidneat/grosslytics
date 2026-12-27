@@ -7,6 +7,7 @@ type AuthInfo =
 		authenticated: true;
 		clientName: string;
 		scope: string;
+		canWrite?: boolean;
 		email: string;
 		organizationId: string;
 		planTier: string;
@@ -18,6 +19,7 @@ type AuthInfo =
 
 export function OAuthConsent() {
 	const [info, setInfo] = useState<AuthInfo | null>(null);
+	const [allowWrite, setAllowWrite] = useState(false);
 	const [error, setError] = useState('');
 	const [busy, setBusy] = useState(false);
 
@@ -26,7 +28,11 @@ export function OAuthConsent() {
 			.then(async (res) => {
 				const data = await res.json().catch(() => ({}));
 				if (!res.ok) throw new Error(data.error_description || data.error || 'Invalid OAuth request.');
-				setInfo(data as AuthInfo);
+				const parsed = data as AuthInfo;
+				setInfo(parsed);
+				if (parsed.authenticated && parsed.canWrite && parsed.scope.split(/\s+/).includes('mcp:write')) {
+					setAllowWrite(true);
+				}
 			})
 			.catch((err: Error) => setError(err.message));
 	}, []);
@@ -37,6 +43,7 @@ export function OAuthConsent() {
 		setError('');
 		try {
 			const sp = new URLSearchParams(location.search);
+			const approvedScope = allowWrite && info.canWrite ? 'mcp:read mcp:write' : 'mcp:read';
 			const res = await fetch('/api/oauth/authorize', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
@@ -46,7 +53,7 @@ export function OAuthConsent() {
 					codeChallenge: sp.get('code_challenge') ?? '',
 					codeChallengeMethod: sp.get('code_challenge_method') ?? '',
 					state: sp.get('state') || undefined,
-					scope: sp.get('scope') || undefined,
+					scope: approvedScope,
 					resource: sp.get('resource') || undefined,
 					organizationId: info.organizationId,
 					approve,
@@ -90,14 +97,24 @@ export function OAuthConsent() {
 			{info && info.authenticated && (
 				<div className="mt-5 space-y-4 text-[13.5px]">
 					<p className="text-ink-2">
-						<strong className="font-semibold text-ink">{info.clientName}</strong> is requesting read-only MCP access for <strong className="font-medium text-ink">{info.email}</strong>.
+						<strong className="font-semibold text-ink">{info.clientName}</strong> is requesting MCP access for <strong className="font-medium text-ink">{info.email}</strong>.
 					</p>
 					<div className="rounded-xl bg-band p-3.5 text-[13px]">
-						<p className="font-medium text-ink">Permissions ({info.scope})</p>
+						<p className="font-medium text-ink">Permissions ({allowWrite && info.canWrite ? 'mcp:read mcp:write' : 'mcp:read'})</p>
 						<ul className="mt-1.5 list-disc space-y-1 pl-4 text-ink-2">
-							<li>Read channel revenue, fees, ad spend, funnels, AI crawls, and masked sales.</li>
-							<li>Cannot change billing, webhook secrets, or site settings.</li>
+							<li>Read channel revenue, fees, ad spend, funnels, click maps, AI crawls, and masked sales.</li>
+							{allowWrite && info.canWrite ? (
+								<li>Create/delete chart annotations, log daily ad spend, save funnels, and toggle alerts.</li>
+							) : (
+								<li>Cannot mutate data, billing, webhook secrets, or site settings.</li>
+							)}
 						</ul>
+						{info.canWrite && (
+							<label className="mt-2.5 flex items-start gap-2 border-t border-line pt-2.5 text-[12.5px] text-ink">
+								<input type="checkbox" className="mt-0.5" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} />
+								<span>Allow write tools (<code className="font-mono text-[11.5px]">mcp:write</code>): annotations, ad spend, funnels, and alert toggles. Billing &amp; secrets always stay locked.</span>
+							</label>
+						)}
 						{info.sites.length > 0 && (
 							<p className="mt-2.5 border-t border-line pt-2 font-mono text-[12px] text-ink-3">
 								Sites: {info.sites.map((s) => s.domain).join(', ')}
@@ -121,7 +138,7 @@ export function OAuthConsent() {
 					) : (
 						<div className="flex gap-2.5 pt-1">
 							<button type="button" className="btn btn-primary flex-1 justify-center" disabled={busy} onClick={() => decide(true)}>
-								{busy ? 'Authorizing…' : 'Approve read-only access'}
+								{busy ? 'Authorizing…' : allowWrite && info.canWrite ? 'Approve read & write access' : 'Approve read-only access'}
 							</button>
 							<button type="button" className="btn btn-quiet" disabled={busy} onClick={() => decide(false)}>Deny</button>
 						</div>

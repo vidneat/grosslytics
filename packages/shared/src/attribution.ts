@@ -25,7 +25,24 @@ export const SOCIAL_SOURCES = [
 ];
 
 /** AI chats, matched by name so a tag like utm_source=chatgpt.com counts without the tracker's "(AI)" label */
-export const AI_SOURCES = ['chatgpt', 'openai', 'perplexity', 'claude', 'gemini', 'copilot'];
+export const AI_SOURCES = [
+	'chatgpt',
+	'openai',
+	'perplexity',
+	'claude',
+	'gemini',
+	'copilot',
+	'grok',
+	'x.ai',
+	'deepseek',
+	'meta.ai',
+	'poe',
+	'you.com',
+	'kagi',
+	'phind',
+	'mistral',
+	'notebooklm',
+];
 
 const matchesDomain = (lower: string, name: string) =>
 	lower === name || lower.startsWith(`${name}.`) || lower.includes(`.${name}.`);
@@ -57,6 +74,8 @@ export function eventAttribution(event: {
 	us?: string;
 	um?: string;
 	uc?: string;
+	un?: string;
+	ut?: string;
 	meta?: string;
 }) {
 	const category = classifySourceCategory(event.src, event.um, event.cat);
@@ -68,6 +87,8 @@ export function eventAttribution(event: {
 				utm_source: event.us,
 				utm_medium: event.um,
 				utm_campaign: event.uc,
+				utm_content: event.un,
+				utm_term: event.ut,
 			},
 			custom: event.meta ?? null,
 		}),

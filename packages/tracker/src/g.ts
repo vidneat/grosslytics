@@ -21,16 +21,19 @@ if (!w.__gl && !n.webdriver) {
 		const host = strip(rawHost);
 		const r = strip((attr('root') || '').toLowerCase());
 		const siteRoot = r && sub(host, r) ? r : host;
+		const xdom = attr('domains')?.toLowerCase().split(',');
 		const same = (x: string) => {
 			x = strip(x);
-			return sub(x, siteRoot) || sub(siteRoot, x);
+			return sub(x, siteRoot) || sub(siteRoot, x) || !!xdom?.some((y) => y && sub(x, strip(y)));
 		};
 		const h = history as any;
+		const J = JSON.stringify;
+		const PV = 'pageview';
 		const id = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
-		const get = (k: string, isSes?: boolean, set?: string) => {
+		const get = (k: string, isSes?: boolean, set?: string): string => {
 			try {
-				const st = isSes ? sessionStorage : localStorage;
-				const v = set || st.getItem(k) || id();
+				const st = isSes ? w.sessionStorage : w.localStorage;
+				const v: string = set || st.getItem(k) || id();
 				st.setItem(k, v);
 				return v;
 			} catch { return set || id(); }
@@ -50,35 +53,35 @@ if (!w.__gl && !n.webdriver) {
 		const ses = get('gl_ses', true);
 		const refHost = referrerHost(d.referrer);
 		const own = !!refHost && (refHost === rawHost || same(refHost));
-		let [us, um, uc] = ['source', 'medium', 'campaign'].map((k) => q('utm_' + k));
+		let u = 'source,medium,campaign,content,term'.split(',').map((k) => q('utm_' + k));
+		let cid = '';
+		for (const [k, v] of sp) if (v && /^([gf]b?cl|ttcl|twcl|msclk|li_fat_|rdt_c)id$/.test(k)) cid += (cid ? '&' : '') + k + '=' + v;
 		// A tagged link (?utm_source=, ?ref=, ?via=) names its source even when the referrer is stripped (email, ads, apps)
-		const tag = us || q('ref') || q('via');
-		// The channel (search, social, email…) is worked out on the server from the source and utm_medium
+		const tag = u[0] || q('ref') || q('via');
+		// The channel (search, social, AI, email…) is worked out on the server from the source and utm_medium
 		const DIRECT = 'Direct (Typed/Bookmark)';
 		let src = '';
 
 		const m = /insta|fba|linked|byted|music|tele|twitt|x-cl/i.exec(n.userAgent);
 		if (m) {
 			const k = m[0].toLowerCase();
-			const map: Record<string, string> = { i: 'instagram', f: 'facebook', l: 'linkedin', b: 'tiktok', m: 'tiktok' };
-			src = (k[1] === 'e' ? 'telegram.org' : (map[k[0]!] || 'x') + '.com') + ' (in-app)';
+			src = (k[1] === 'e' ? 'telegram.org' : ({ i: 'instagram', f: 'facebook', l: 'linkedin', b: 'tiktok', m: 'tiktok' }[k[0]!] || 'x') + '.com') + ' (in-app)';
 		} else if (tag) {
 			src = tag.slice(0, 50);
 		} else if (refHost) {
-			const rh = strip(refHost);
-			src = rh + (/chatgpt|perplexity|claude|gemini|copilot/i.test(rh) ? ' (AI)' : '');
+			src = strip(refHost);
 		} else {
 			src = pth !== '/' || qs ? 'Direct (Shared Link)' : DIRECT;
 		}
 		// Clicking between your own pages keeps the source and UTMs the visit arrived with, so your site never takes credit for itself
 		try {
-			const ss = sessionStorage;
+			const ss = w.sessionStorage;
 			if ((own || handoff) && !tag && !m) {
 				src = ss.gl_s ?? (handoff ? (ss.gl_s = '') : DIRECT);
-				if (!um && !uc && ss.gl_u) [us, um, uc] = JSON.parse(ss.gl_u).map((x: any) => x || void 0);
+				if (!u[1] && !u[2] && ss.gl_u) u = JSON.parse(ss.gl_u).map((x: any) => x || void 0);
 			} else {
 				ss.gl_s = src;
-				ss.gl_u = us || um || uc ? JSON.stringify([us, um, uc]) : '';
+				ss.gl_u = u.some(Boolean) ? J(u) : '';
 			}
 		} catch {}
 
@@ -121,12 +124,12 @@ if (!w.__gl && !n.webdriver) {
 			// fetch, not sendBeacon: EasyPrivacy blocks every third-party beacon (`*$ping,third-party`); keepalive still delivers on page close
 			fetch(api, {
 				method: 'POST',
-				body: JSON.stringify({
+				body: J({
 					sid, vid, ses, t,
-					n: (t === 'goal' ? nme : analyticsPath(nme)).slice(0, 100),
+					n: (t === PV || t === 'leave' ? analyticsPath(nme) : nme).slice(0, 100),
 					src,
 					ref: refHost.slice(0, 100),
-					sd, dur, us, um, uc, meta,
+					sd, dur, us: u[0], um: u[1], uc: u[2], un: u[3], ut: u[4], cid: cid || void 0, meta,
 				}),
 				keepalive: true, mode: 'no-cors', referrerPolicy: 'strict-origin',
 			}).catch(() => {});
@@ -171,16 +174,17 @@ if (!w.__gl && !n.webdriver) {
 		}, { passive: 1 });
 
 		// No name, or 'pageview', is a page view (umami.track() with no arguments)
-		const fn = (ev?: string, m?: any) => !ev || ev === 'pageview' ? send('pageview', pth) : send('goal', ev, 0, m && JSON.stringify(m));
+		const fn: any = (ev?: string, m?: any) => !ev || ev === PV ? send(PV, pth) : send('goal', ev, 0, m && J(m));
+		fn.identify = (x: string) => x && send('identify', '' + x);
 		w.grosslytics = w.datafast = w.databull = w.plausible = w.grosslytics || fn;
 		w.umami = w.umami || { track: fn };
 
-		send('pageview', pth);
+		send(PV, pth);
 		on(w, 'pagehide', leave);
 
 		// Single-page apps change the path without reloading: close the old page, count the new one
 		const nav = () => {
-			if (l.pathname !== pth) leave(), (pth = l.pathname), (ms = sent = left = sd = 0), (last = now()), send('pageview', pth);
+			if (l.pathname !== pth) leave(), (pth = l.pathname), (ms = sent = left = sd = 0), (last = now()), send(PV, pth);
 		};
 		const push = h.pushState;
 		h.pushState = function (this: any) {

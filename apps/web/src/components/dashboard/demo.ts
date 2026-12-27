@@ -137,7 +137,8 @@ export function buildDemo(range: Range, model: Model, mode: Mode, filters: Filte
 	// Same buckets as the real API; the sample totals scale with the length of the range (30 days = 1)
 	const { n, step, start: seriesStart } = dateRangeToTimestamps(range, DEMO_NOW, 0, custom);
 	const scale = (n * step) / (30 * 86400);
-	const weight = (last: number) => (model === 'first' ? 1 : model === 'last' ? last : (1 + last) / 2);
+	const weight = (last: number) =>
+		model === 'first' ? 1 : model === 'last' ? last : model === 'last_non_direct' ? (0.25 + 0.75 * last) : model === 'time_decay' ? (0.35 + 0.65 * last) : (1 + last) / 2;
 
 	// Filters narrow everything to a share of traffic (demo approximation of a real query).
 	let visitShare = 1;

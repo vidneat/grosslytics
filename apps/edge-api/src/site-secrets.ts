@@ -1,6 +1,17 @@
 import type { PaymentGateway } from '@grosslytics/shared/types';
 import type { Bindings } from './env.js';
 
+export type SiteSecretScope =
+	| PaymentGateway
+	| 'shopify-admin'
+	| `alert:${string}`
+	| 'ai:config'
+	| 'gsc:token'
+	| 'ads:google'
+	| 'ads:meta'
+	| 'capi:meta'
+	| 'capi:google';
+
 const prefix = 'aes-gcm:v1:';
 const encoder = new TextEncoder();
 export const hasSiteSecretsKey = (secret: string | undefined) => !!secret && /^[0-9a-f]{64}$/i.test(secret);
@@ -11,7 +22,7 @@ async function encryptionKey(secret: string | undefined): Promise<CryptoKey> {
 	return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
-export async function encryptSiteSecret(env: Bindings, siteId: string, gateway: PaymentGateway | 'shopify-admin', secret: string): Promise<string> {
+export async function encryptSiteSecret(env: Bindings, siteId: string, gateway: SiteSecretScope, secret: string): Promise<string> {
 	const iv = crypto.getRandomValues(new Uint8Array(12));
 	const encrypted = new Uint8Array(await crypto.subtle.encrypt(
 		{ name: 'AES-GCM', iv, additionalData: encoder.encode(JSON.stringify([siteId, gateway])) },
@@ -21,14 +32,14 @@ export async function encryptSiteSecret(env: Bindings, siteId: string, gateway: 
 	return prefix + btoa(String.fromCharCode(...iv, ...encrypted));
 }
 
-async function migrateSiteSecret(env: Bindings, siteId: string, gateway: PaymentGateway, secret: string): Promise<boolean> {
+async function migrateSiteSecret(env: Bindings, siteId: string, gateway: SiteSecretScope, secret: string): Promise<boolean> {
 	const next = await encryptSiteSecret(env, siteId, gateway, secret);
 	const result = await env.DB.prepare('UPDATE site_secrets SET secret = ? WHERE site_id = ? AND gateway = ? AND secret = ?')
 		.bind(next, siteId, gateway, secret).run();
 	return !!result.meta.changes;
 }
 
-export async function readSiteSecret(env: Bindings, siteId: string, gateway: PaymentGateway, stored: string): Promise<string | null> {
+export async function readSiteSecret(env: Bindings, siteId: string, gateway: SiteSecretScope, stored: string): Promise<string | null> {
 	if (!stored.startsWith(prefix)) {
 		if (await migrateSiteSecret(env, siteId, gateway, stored)) return stored;
 		const current = await env.DB.prepare('SELECT secret FROM site_secrets WHERE site_id = ? AND gateway = ?').bind(siteId, gateway).first<{ secret: string }>();
@@ -38,7 +49,7 @@ export async function readSiteSecret(env: Bindings, siteId: string, gateway: Pay
 	return decryptSiteSecret(env, siteId, gateway, stored);
 }
 
-export async function decryptSiteSecret(env: Bindings, siteId: string, scope: PaymentGateway | 'shopify-admin', stored: string): Promise<string> {
+export async function decryptSiteSecret(env: Bindings, siteId: string, scope: SiteSecretScope, stored: string): Promise<string> {
 	if (!stored.startsWith(prefix)) throw new Error('Expected encrypted credential');
 	const data = Uint8Array.from(atob(stored.slice(prefix.length)), (char) => char.charCodeAt(0));
 	return new TextDecoder().decode(await crypto.subtle.decrypt(

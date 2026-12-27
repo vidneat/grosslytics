@@ -7,12 +7,18 @@ import { requireFooter } from './footer.js';
 import { collectRoute, crawlRoute } from './routes/collect.js';
 import { statsRoute } from './routes/stats.js';
 import { webhooksRoute } from './routes/webhooks.js';
+import { aiCostRoute, paymentsRoute } from './routes/payments.js';
+import { integrationsCallbackRoute } from './routes/integrations.js';
 import { shareRoute } from './routes/share.js';
 import { mcpRoute } from './mcp.js';
 import { authRoute } from './routes/auth.js';
 import { cleanup, handleQueueBatch, pruneEvents, refreshFxRates, retentionRounds } from './consumer.js';
+import { runDailyRollups } from '@grosslytics/db-d1';
 import type { Bindings, IngestMessage } from './env.js';
 import { migrateSiteSecrets } from './site-secrets.js';
+import { runWeeklyDigests } from './alerts.js';
+import { runAnomalySweep } from './anomaly.js';
+import { runIntegrationSyncs } from './integrations.js';
 
 export { SiteLiveHub } from './durable-object.js';
 
@@ -47,6 +53,9 @@ app.route('/api/collect', collectRoute);
 app.route('/api/crawl', crawlRoute);
 app.route('/api/stats', statsRoute);
 app.route('/api/webhooks', webhooksRoute);
+app.route('/api/payments', paymentsRoute);
+app.route('/api/ai-cost', aiCostRoute);
+app.route('/api/integrations', integrationsCallbackRoute);
 app.route('/api/share', shareRoute);
 app.route('/api/mcp', mcpRoute);
 app.route('/api/auth', authRoute);
@@ -63,6 +72,10 @@ export default {
 		await run('cleanup', () => cleanup(env.DB));
 		await run('fx', () => refreshFxRates(env.DB));
 		await run('secrets', () => migrateSiteSecrets(env));
+		await run('rollups', () => runDailyRollups(env.DB));
+		await run('digests', () => runWeeklyDigests(env, env.DB));
+		await run('anomalies', () => runAnomalySweep(env, env.DB));
+		await run('integrations', () => runIntegrationSyncs(env, env.DB));
 		await run('retention', () => pruneEvents(env.DB, retentionRounds(env, 10)));
 	},
 };

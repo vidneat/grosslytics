@@ -15,6 +15,18 @@ const KNOWN_CHANNELS: Record<string, { name: string; detail?: string }> = {
 	'claude.ai': { name: 'Claude', detail: 'claude.ai' },
 	'gemini.google.com': { name: 'Gemini', detail: 'gemini.google.com' },
 	'copilot.microsoft.com': { name: 'Copilot', detail: 'copilot.microsoft.com' },
+	'grok.com': { name: 'Grok', detail: 'grok.com' },
+	'x.ai': { name: 'Grok', detail: 'x.ai' },
+	'deepseek.com': { name: 'DeepSeek', detail: 'deepseek.com' },
+	'chat.deepseek.com': { name: 'DeepSeek', detail: 'chat.deepseek.com' },
+	'meta.ai': { name: 'Meta AI', detail: 'meta.ai' },
+	'poe.com': { name: 'Poe', detail: 'poe.com' },
+	'you.com': { name: 'You.com', detail: 'you.com' },
+	'kagi.com': { name: 'Kagi', detail: 'kagi.com' },
+	'phind.com': { name: 'Phind', detail: 'phind.com' },
+	'chat.mistral.ai': { name: 'Mistral', detail: 'chat.mistral.ai' },
+	'mistral.ai': { name: 'Mistral', detail: 'mistral.ai' },
+	'notebooklm.google.com': { name: 'NotebookLM', detail: 'notebooklm.google.com' },
 	'x.com': { name: 'X', detail: 'x.com' },
 	'twitter.com': { name: 'X', detail: 'twitter.com' },
 	'linkedin.com': { name: 'LinkedIn', detail: 'linkedin.com' },
@@ -40,7 +52,7 @@ export function describeChannel(sourceKey: string, category?: string): ChannelMe
 	const base = raw.replace(/\s*\([^)]+\)$/, '').trim();
 	const lower = base.toLowerCase();
 	const known = KNOWN_CHANNELS[lower];
-	const isAi = isAiCategory(category) || /\(ai\)/i.test(raw) || ['chatgpt.com', 'chat.openai.com', 'perplexity.ai', 'claude.ai', 'gemini.google.com', 'copilot.microsoft.com'].includes(lower);
+	const isAi = isAiCategory(category) || /\(ai\)/i.test(raw) || ['chatgpt.com', 'chat.openai.com', 'perplexity.ai', 'claude.ai', 'gemini.google.com', 'copilot.microsoft.com', 'grok.com', 'x.ai', 'deepseek.com', 'chat.deepseek.com', 'meta.ai', 'poe.com', 'you.com', 'kagi.com', 'phind.com', 'chat.mistral.ai', 'mistral.ai', 'notebooklm.google.com'].includes(lower);
 	if (known) {
 		const parts = [known.detail];
 		if (tag && tag.toLowerCase() === 'in-app') parts.push('in-app');
@@ -101,6 +113,8 @@ export function modeStamp(mode: DashMode, adSpendAvailable = true, hasAdSpend = 
 export function modelStamp(model: DashModel): string {
 	if (model === 'first') return 'FIRST TOUCH';
 	if (model === 'last') return 'LAST TOUCH';
+	if (model === 'last_non_direct') return 'LAST NON-DIRECT';
+	if (model === 'time_decay') return 'TIME DECAY';
 	return 'LINEAR 50/50';
 }
 

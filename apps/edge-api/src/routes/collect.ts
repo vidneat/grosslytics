@@ -10,7 +10,7 @@ import type { Bindings } from '../env.js';
 import { hashToken } from '../auth.js';
 import { clientKey, limited } from '../limits.js';
 
-type CollectorCf = { asn?: number; verifiedBotCategory?: string; country?: string; city?: string; colo?: string; asOrganization?: string };
+type CollectorCf = { asn?: number; verifiedBotCategory?: string; country?: string; city?: string; colo?: string; asOrganization?: string; latitude?: string; longitude?: string };
 export const collectRoute = new Hono<{ Bindings: Bindings; Variables: { collectorCf: CollectorCf } }>();
 
 export function parseDevice(ua: string): { deviceType: DeviceType; os: string; browser: string } {
@@ -173,7 +173,14 @@ collectRoute.post('/', async (c) => {
 	if (await limited(c.env.INGEST_SITE_LIMITER, beacon.sid)) return accepted();
 
 	const vid = beacon.vid;
-	const path = beacon.t === 'goal' ? beacon.n : analyticsPath(beacon.n);
+	let path: string;
+	if (beacon.t === 'identify') {
+		const rawId = beacon.n.trim().toLowerCase();
+		if (!rawId) return accepted();
+		path = /^[a-f0-9]{64}$/.test(rawId) ? rawId : await hashToken(rawId);
+	} else {
+		path = beacon.t === 'goal' ? beacon.n : analyticsPath(beacon.n);
+	}
 	const ref = referrerHost(beacon.ref) || (/^[a-z0-9.-]+$/i.test(beacon.ref) ? beacon.ref : '');
 
 	// 3. Extract Cloudflare Edge Geolocation
@@ -209,20 +216,27 @@ collectRoute.post('/', async (c) => {
 				await ingestEvents(c.env.DB, [{ id: crypto.randomUUID(), body: enriched }]);
 			}
 
-			// Notify Durable Object for real-time presence
-			if (c.env.SITE_LIVE_HUB && eventType === 'pageview') {
+			// Notify Durable Object for real-time presence, intent scoring, and 8-hour geo replay
+			if (c.env.SITE_LIVE_HUB && (eventType === 'pageview' || eventType === 'leave' || eventType === 'goal')) {
 				try {
+					const lat = cf.latitude != null ? Number(cf.latitude) : NaN;
+					const lon = cf.longitude != null ? Number(cf.longitude) : NaN;
+					const coords = Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : {};
 					const doId = c.env.SITE_LIVE_HUB.idFromName(beacon.sid);
 					const stub = c.env.SITE_LIVE_HUB.get(doId);
 					await stub.fetch('http://do/internal/presence', {
 						method: 'POST',
 						body: JSON.stringify({
 							visitorId: vid,
-							page: path,
+							page: eventType === 'goal' ? '' : path,
 							source: beacon.src,
 							country,
 							city,
 							timestamp: startTime,
+							eventType,
+							sd: beacon.sd,
+							dur: beacon.dur,
+							...coords,
 						}),
 					});
 				} catch {

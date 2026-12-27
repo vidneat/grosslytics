@@ -576,4 +576,271 @@ export const MIGRATION_019_RECEIPTS_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_processed_messages_at ON processed_messages(processed_at);
 `;
 
-export const ALL_MIGRATIONS = MIGRATION_001_INIT + MIGRATION_002_ANNOTATIONS + MIGRATION_003_WAITLIST + MIGRATION_004_REFUNDS + MIGRATION_005_DELIVERY_RECEIPTS + MIGRATION_006_API_TOKENS + MIGRATION_007_OWNER_LOGIN + MIGRATION_008_CLOUD + MIGRATION_009_LICENSES + MIGRATION_010_AI_CRAWLS + MIGRATION_011_SECRETS + MIGRATION_012_FOOTER + MIGRATION_013_RETENTION + MIGRATION_014_SECURITY + MIGRATION_015_FOOTER_OUTAGES + MIGRATION_016_REVENUE_AUDIT + MIGRATION_017_RETENTION_CURSOR + MIGRATION_018_FX_FUNNELS + MIGRATION_019_RECEIPTS_INDEX;
+/** Sprint 1: subscription renewal tracking, Payments REST API write keys, and real-time/digest alerts. */
+export const MIGRATION_020_SPRINT1_CORE = `
+CREATE TABLE IF NOT EXISTS gateway_subscriptions (
+  site_id TEXT NOT NULL,
+  gateway TEXT NOT NULL,
+  subscription_id TEXT NOT NULL,
+  first_payment_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, gateway, subscription_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS site_write_keys (
+  id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  suffix TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'payments,ai_cost',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  last_used_at INTEGER
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_site_write_keys_site ON site_write_keys(site_id);
+
+CREATE TABLE IF NOT EXISTS site_alerts (
+  id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  channel TEXT NOT NULL CHECK (channel IN ('slack', 'telegram', 'discord', 'email', 'webhook')),
+  name TEXT NOT NULL,
+  target_masked TEXT NOT NULL,
+  events_csv TEXT NOT NULL DEFAULT 'sale,refund,digest',
+  min_amount_cents INTEGER NOT NULL DEFAULT 0,
+  digest_weekday INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_site_alerts_site ON site_alerts(site_id);
+
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+  dedup_key TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  alert_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('sent', 'failed')),
+  http_status INTEGER,
+  sent_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_alert_deliveries_sent ON alert_deliveries(sent_at);
+`;
+
+/** Sprint 1.4: ad click IDs, hashed cross-device visitor identities, and multiple named funnels per site. */
+export const MIGRATION_021_ATTRIBUTION_AND_FUNNELS = `
+CREATE TABLE IF NOT EXISTS visitor_click_ids (
+  site_id TEXT NOT NULL,
+  visitor_id TEXT NOT NULL,
+  network TEXT NOT NULL,
+  click_id TEXT NOT NULL,
+  utm_content TEXT,
+  utm_term TEXT,
+  captured_at INTEGER NOT NULL,
+  PRIMARY KEY (site_id, visitor_id, network)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_visitor_click_ids_vid ON visitor_click_ids(site_id, visitor_id);
+
+CREATE TABLE IF NOT EXISTS visitor_identities (
+  site_id TEXT NOT NULL,
+  identity_hash TEXT NOT NULL,
+  visitor_id TEXT NOT NULL,
+  linked_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, identity_hash, visitor_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_visitor_identities_vid ON visitor_identities(site_id, visitor_id);
+
+CREATE TABLE IF NOT EXISTS site_funnels_v2 (
+  id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  steps_json TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_site_funnels_v2_site ON site_funnels_v2(site_id);
+`;
+
+/** Sprint 3: autonomous anomaly incidents, LLM token COGS ledger, and Google Search Console keyword metrics. */
+export const MIGRATION_022_SPRINT3 = `
+CREATE TABLE IF NOT EXISTS anomaly_incidents (
+  id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  metric TEXT NOT NULL CHECK (metric IN ('net_revenue', 'conversion_rate', 'visitors', 'rage_clicks', 'ai_cogs')),
+  direction TEXT NOT NULL CHECK (direction IN ('drop', 'spike')),
+  severity TEXT NOT NULL CHECK (severity IN ('info', 'warn', 'critical')),
+  window_start INTEGER NOT NULL,
+  window_end INTEGER NOT NULL,
+  baseline_value REAL NOT NULL,
+  observed_value REAL NOT NULL,
+  z_score REAL NOT NULL,
+  est_impact_cents INTEGER NOT NULL DEFAULT 0,
+  diagnosis TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'acknowledged', 'resolved')),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_anomaly_site_created ON anomaly_incidents(site_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_costs (
+  id TEXT PRIMARY KEY,
+  site_id TEXT NOT NULL,
+  visitor_id TEXT,
+  customer_email_hash TEXT,
+  feature TEXT NOT NULL DEFAULT 'default',
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_micro_usd INTEGER NOT NULL,
+  latency_ms INTEGER,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ai_costs_site_time ON ai_costs(site_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ai_costs_visitor ON ai_costs(site_id, visitor_id) WHERE visitor_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS gsc_daily_queries (
+  site_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  query TEXT NOT NULL,
+  page TEXT NOT NULL,
+  clicks INTEGER NOT NULL,
+  impressions INTEGER NOT NULL,
+  position_sum REAL NOT NULL,
+  PRIMARY KEY (site_id, day, query, page)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_gsc_site_day ON gsc_daily_queries(site_id, day);
+`;
+
+/** Sprint 4: daily rollups, purchase-date FX locks, multi-gateway partial refunds, and external integrations. */
+export const MIGRATION_023_SPRINT4_ROLLUPS_FX = `
+CREATE TABLE IF NOT EXISTS daily_site_rollups (
+  site_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  visitors_count INTEGER NOT NULL DEFAULT 0,
+  sessions_count INTEGER NOT NULL DEFAULT 0,
+  bounces_count INTEGER NOT NULL DEFAULT 0,
+  pageviews_count INTEGER NOT NULL DEFAULT 0,
+  goals_count INTEGER NOT NULL DEFAULT 0,
+  rage_clicks_count INTEGER NOT NULL DEFAULT 0,
+  read_sec_sum INTEGER NOT NULL DEFAULT 0,
+  sales_count INTEGER NOT NULL DEFAULT 0,
+  gross_cents INTEGER NOT NULL DEFAULT 0,
+  fee_cents INTEGER NOT NULL DEFAULT 0,
+  net_cents INTEGER NOT NULL DEFAULT 0,
+  ai_cogs_micro_usd INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, day)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS daily_source_rollups (
+  site_id TEXT NOT NULL,
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  category TEXT NOT NULL,
+  visitors_count INTEGER NOT NULL DEFAULT 0,
+  sessions_count INTEGER NOT NULL DEFAULT 0,
+  pageviews_count INTEGER NOT NULL DEFAULT 0,
+  read_sec_sum INTEGER NOT NULL DEFAULT 0,
+  scroll_pct_sum INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, day, source)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS payment_fx_rates (
+  site_id TEXT NOT NULL,
+  gateway TEXT NOT NULL,
+  payment_id TEXT NOT NULL,
+  reporting_currency TEXT NOT NULL,
+  minor_fx_rate REAL NOT NULL,
+  captured_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, gateway, payment_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS payment_partial_refunds (
+  site_id TEXT NOT NULL,
+  gateway TEXT NOT NULL,
+  refund_id TEXT NOT NULL,
+  payment_id TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+  refunded_at INTEGER NOT NULL,
+  PRIMARY KEY (site_id, gateway, refund_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_payment_partial_refunds_pay ON payment_partial_refunds(site_id, gateway, payment_id);
+CREATE INDEX IF NOT EXISTS idx_payment_partial_refunds_site_at ON payment_partial_refunds(site_id, refunded_at);
+
+CREATE TABLE IF NOT EXISTS site_integrations (
+  site_id TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('gsc', 'google_ads', 'meta_ads', 'meta_capi', 'google_capi')),
+  account_label TEXT,
+  config_json TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_synced_at INTEGER,
+  last_status TEXT,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (site_id, provider)
+) STRICT, WITHOUT ROWID;
+
+DROP VIEW IF EXISTS reported_payments;
+CREATE VIEW reported_payments AS
+WITH activity AS (
+  SELECT p.*, a.fee_reported, COALESCE(a.charged_cents, p.gross_amount_cents) AS charged_cents,
+    CASE WHEN p.gateway = 'stripe' THEN (
+      WITH refs AS (
+        SELECT p.payment_id AS id UNION SELECT reference_id FROM payment_references
+        WHERE site_id = p.site_id AND gateway = p.gateway AND payment_id = p.payment_id
+      ), matched AS (
+        SELECT x.stripe_id, x.charge_id, x.kind, x.amount_cents, x.fee_cents
+        FROM refs CROSS JOIN stripe_activity x INDEXED BY idx_stripe_activity_reference
+        WHERE x.site_id = p.site_id AND x.reference_id = refs.id AND x.currency = lower(p.currency)
+        UNION
+        SELECT x.stripe_id, x.charge_id, x.kind, x.amount_cents, x.fee_cents
+        FROM refs CROSS JOIN stripe_activity x INDEXED BY idx_stripe_activity_charge
+        WHERE x.site_id = p.site_id AND x.charge_id = refs.id AND x.currency = lower(p.currency)
+      )
+      SELECT json_object(
+        'charge_ids', group_concat(CASE WHEN x.kind = 'charge' THEN x.stripe_id END),
+        'refund_ids', group_concat(CASE WHEN x.kind = 'refund' AND x.amount_cents > 0 THEN x.stripe_id END),
+        'refunds', SUM(CASE WHEN x.kind = 'refund' OR (x.kind = 'snapshot' AND NOT EXISTS (
+          SELECT 1 FROM matched y WHERE y.kind = 'refund' AND y.charge_id = x.charge_id
+        )) THEN x.amount_cents END),
+        'captured', SUM(CASE WHEN x.kind = 'charge' THEN x.amount_cents END),
+        'charge_fees', CASE WHEN COUNT(CASE WHEN x.kind = 'charge' AND x.fee_cents IS NULL THEN 1 END) = 0 THEN SUM(CASE WHEN x.kind = 'charge' THEN x.fee_cents END) END,
+        'refund_fees', SUM(CASE WHEN x.kind = 'refund' AND x.amount_cents > 0 THEN x.fee_cents END),
+        'refund_fees_verified', SUM(CASE WHEN x.kind = 'refund' AND x.fee_cents IS NOT NULL THEN x.amount_cents ELSE 0 END)
+      ) FROM matched x
+    ) END AS details,
+    CASE WHEN p.gateway != 'stripe' THEN (
+      SELECT SUM(pr.amount_cents) FROM payment_partial_refunds pr
+      WHERE pr.site_id = p.site_id AND pr.gateway = p.gateway AND pr.payment_id = p.payment_id
+    ) END AS partial_refunds
+  FROM payment_records p LEFT JOIN payment_audit a USING (site_id, gateway, payment_id)
+), amounts AS (
+  SELECT *,
+    CASE WHEN gateway = 'stripe' AND json_extract(details, '$.refunds') IS NOT NULL
+      THEN MIN(charged_cents, json_extract(details, '$.refunds'))
+      WHEN gateway != 'stripe' AND partial_refunds IS NOT NULL
+      THEN MIN(charged_cents, partial_refunds)
+      WHEN status = 'refunded' THEN charged_cents ELSE 0 END AS refunded_cents,
+    CASE WHEN charged_cents = json_extract(details, '$.captured') THEN json_extract(details, '$.charge_fees') END AS stripe_fee
+  FROM activity
+), adjusted AS (
+  SELECT *,
+    CASE WHEN refunded_cents > 0 THEN gross_amount_cents - CAST(ROUND(gross_amount_cents * 1.0 * refunded_cents / charged_cents) AS INTEGER)
+      WHEN status = 'refunded' AND json_extract(details, '$.refunds') IS NULL AND partial_refunds IS NULL THEN 0 ELSE gross_amount_cents END AS reported_gross,
+    CASE WHEN status = 'refunded' AND (gateway != 'stripe' OR (json_extract(details, '$.refunds') IS NULL AND stripe_fee IS NULL)) THEN 0 ELSE
+      COALESCE(stripe_fee, fee_amount_cents) + COALESCE(json_extract(details, '$.refund_fees'), 0) END AS reported_fee,
+    CASE WHEN (refunded_cents > 0 AND refunded_cents >= charged_cents)
+      OR (status = 'refunded' AND json_extract(details, '$.refunds') IS NULL AND partial_refunds IS NULL)
+      THEN 'refunded' WHEN status = 'refunded' THEN 'succeeded' ELSE status END AS reported_status
+  FROM amounts
+)
+SELECT *, reported_gross - reported_fee AS reported_net,
+  CASE WHEN stripe_fee IS NOT NULL AND refunded_cents = COALESCE(json_extract(details, '$.refund_fees_verified'), 0) THEN 'processor'
+    WHEN gateway != 'stripe' AND fee_reported = 1 THEN 'processor'
+    WHEN fee_reported = 0 OR gateway = 'stripe' THEN 'estimated' ELSE 'unknown' END AS fee_source,
+  CASE WHEN first_touch_source = 'Unattributed' THEN
+    CASE WHEN visitor_id IS NOT NULL THEN 'visitor_not_found'
+      WHEN customer_email_hash IS NOT NULL THEN 'buyer_not_matched' ELSE 'no_visitor_id' END END AS attribution_reason
+FROM adjusted;
+`;
+
+export const ALL_MIGRATIONS = MIGRATION_001_INIT + MIGRATION_002_ANNOTATIONS + MIGRATION_003_WAITLIST + MIGRATION_004_REFUNDS + MIGRATION_005_DELIVERY_RECEIPTS + MIGRATION_006_API_TOKENS + MIGRATION_007_OWNER_LOGIN + MIGRATION_008_CLOUD + MIGRATION_009_LICENSES + MIGRATION_010_AI_CRAWLS + MIGRATION_011_SECRETS + MIGRATION_012_FOOTER + MIGRATION_013_RETENTION + MIGRATION_014_SECURITY + MIGRATION_015_FOOTER_OUTAGES + MIGRATION_016_REVENUE_AUDIT + MIGRATION_017_RETENTION_CURSOR + MIGRATION_018_FX_FUNNELS + MIGRATION_019_RECEIPTS_INDEX + MIGRATION_020_SPRINT1_CORE + MIGRATION_021_ATTRIBUTION_AND_FUNNELS + MIGRATION_022_SPRINT3 + MIGRATION_023_SPRINT4_ROLLUPS_FX;

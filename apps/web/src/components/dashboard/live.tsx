@@ -3,12 +3,12 @@ import { CreditCard, CircleDollarSign, Eye, LogOut, MousePointerClick, X } from 
 import type { DashSale } from '@grosslytics/shared/dashboard';
 import { sourceIcon } from '@grosslytics/shared/dashboard';
 import { formatNativeMoney } from '@grosslytics/shared/money';
-import type { LiveEntry } from './api';
+import { apiFetch, type Connection, type LiveEntry } from './api';
 import { flag, LIVE_POOL, type JourneyStep } from './demo';
 import { SourceIcon, useMoney } from './ui';
 
 const ago = (s: number) => (s < 5 ? 'now' : s < 60 ? `${Math.floor(s)}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`);
-const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat' };
+const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', lemonsqueezy: 'Lemon Squeezy', creem: 'Creem', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat', custom: 'Payments API' };
 export const gatewayLabel = (g: string) => GATEWAY_LABEL[g] ?? g;
 export const ATTRIBUTION_REASONS = {
 	no_visitor_id: 'The payment arrived without a visitor ID.',
@@ -35,46 +35,163 @@ function useDemoFeed(enabled: boolean): LiveEntry[] {
 	return entries;
 }
 
-export function LiveFeed({ entries: real }: { entries?: LiveEntry[] }) {
+type ReplayBucket = { at: number; points: Array<{ lat: number; lon: number; count: number }> };
+
+/** Compact zero-dep equirectangular world silhouette + live/replay dots. */
+function LiveGeoMap({ points, label }: { points: Array<{ lat: number; lon: number; hot?: boolean; count?: number }>; label: string }) {
+	return (
+		<div className="mb-2.5 overflow-hidden rounded-lg border border-line bg-band/50 px-2 pt-1.5 pb-1">
+			<svg viewBox="0 0 360 160" className="h-24 w-full" role="img" aria-label={label}>
+				{/* Simplified equirectangular continents */}
+				<g fill="var(--line-strong)" opacity="0.45">
+					<path d="M22,28 L108,24 L118,52 L96,74 L72,72 L52,58 L28,44 Z" />
+					<path d="M98,84 L126,90 L132,126 L112,148 L98,124 Z" />
+					<path d="M168,26 L216,24 L218,54 L172,56 Z" />
+					<path d="M166,62 L212,62 L216,104 L196,132 L176,108 L164,84 Z" />
+					<path d="M218,22 L322,26 L312,72 L274,84 L234,74 L218,54 Z" />
+					<path d="M292,102 L336,104 L338,132 L296,130 Z" />
+				</g>
+				{points.map((p, i) => {
+					const cx = Math.max(4, Math.min(356, p.lon + 180));
+					const cy = Math.max(4, Math.min(156, 85 - p.lat * 0.85));
+					const r = Math.min(7, 2.5 + Math.log2((p.count ?? 1) + 1));
+					return (
+						<circle
+							key={`${cx}-${cy}-${i}`}
+							cx={cx}
+							cy={cy}
+							r={r}
+							fill={p.hot ? 'var(--accent)' : 'var(--up)'}
+							opacity="0.88"
+						/>
+					);
+				})}
+			</svg>
+		</div>
+	);
+}
+
+export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry[]; hot?: number; conn?: Connection }) {
 	const money = useMoney();
 	const demo = useDemoFeed(!real);
 	const entries = real ?? demo;
 	const [now, setNow] = useState(() => Date.now() / 1000);
+	const [replayOpen, setReplayOpen] = useState(false);
+	const [buckets, setBuckets] = useState<ReplayBucket[]>([]);
+	const [bucketIdx, setBucketIdx] = useState(0);
 	useEffect(() => {
 		const t = setInterval(() => setNow(Date.now() / 1000), 5000);
 		return () => clearInterval(t);
 	}, []);
+	useEffect(() => {
+		if (!replayOpen || !conn) return;
+		let live = true;
+		apiFetch<{ buckets: ReplayBucket[] }>(conn, `/api/stats/live-replay?siteId=${encodeURIComponent(conn.siteId)}`)
+			.then((r) => {
+				if (!live) return;
+				setBuckets(r.buckets);
+				setBucketIdx(Math.max(0, r.buckets.length - 1));
+			})
+			.catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [replayOpen, conn]);
 
-	if (!entries.length)
-		return <p className="px-3 py-6 text-center text-[13px] text-ink-3">Nobody on the site right now. Visits and sales appear here the moment they happen.</p>;
+	const liveDots = entries
+		.filter((e) => e.lat != null && e.lon != null)
+		.map((e) => ({ lat: e.lat!, lon: e.lon!, hot: e.intentTier === 'hot' }));
+	const replayBucket = replayOpen ? buckets[bucketIdx] : undefined;
+	const mapDots = replayOpen ? (replayBucket?.points ?? []) : liveDots;
+
 	return (
-		<ul className="space-y-0.5 px-1" aria-live="polite" aria-label="Live visitors and sales">
-			{entries.map((e) => {
-				const label = sourceIcon(e.src) || e.src || 'Direct';
-				return (
-					<li key={e.id} className={`flex items-center gap-3 rounded-lg px-2 py-2 text-[13px] ${now - e.at < 5 ? 'animate-[fadein_0.6s_ease-out]' : ''}`}>
-						<span className="w-[18px] text-[15px] leading-none" aria-hidden="true">{flag(e.cc)}</span>
-						<span className="min-w-0 flex-1">
-							{e.sale ? (
-								<span className="flex items-center gap-1.5 font-medium">
-									<CircleDollarSign size={14} className="text-up" aria-hidden="true" />
-									{money(e.sale)} sale{e.city ? ` from ${e.city}` : ''}
+		<div className="px-1">
+			{(hot > 0 || conn) && (
+				<div className="mb-2 flex items-center justify-between gap-2 px-2 font-mono text-[11px]">
+					<span className="text-ink-3">
+						{hot > 0 ? <span className="rounded bg-accent-soft px-1.5 py-0.5 font-medium text-accent">{hot} high-intent</span> : 'Real-time stream'}
+					</span>
+					{conn && (
+						<button type="button" className="text-accent hover:underline" onClick={() => setReplayOpen((v) => !v)}>
+							{replayOpen ? 'Back to live' : '8h replay'}
+						</button>
+					)}
+				</div>
+			)}
+
+			{(replayOpen || liveDots.length > 0) && (
+				<LiveGeoMap points={mapDots} label={replayOpen ? '8-hour visitor replay map' : 'Live visitor map'} />
+			)}
+
+			{replayOpen && (
+				<div className="mb-2.5 px-2 font-mono text-[11px] text-ink-2">
+					{buckets.length > 0 ? (
+						<div className="space-y-1">
+							<input
+								type="range"
+								className="w-full accent-[var(--accent)]"
+								min={0}
+								max={Math.max(0, buckets.length - 1)}
+								value={bucketIdx}
+								onChange={(e) => setBucketIdx(Number(e.target.value))}
+								aria-label="8-hour replay timeline"
+							/>
+							<div className="flex justify-between text-ink-3">
+								<span>{new Date(buckets[0]!.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+								<span className="font-medium text-ink">
+									{replayBucket ? new Date(replayBucket.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
 								</span>
-							) : (
-								<span className="block truncate">
-									<span className="text-ink-2">{e.city || 'Someone'} on</span> {e.page}
+								<span>{new Date(buckets.at(-1)!.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+							</div>
+						</div>
+					) : (
+						<p className="text-ink-3">No geo-located visits recorded in the last 8 hours.</p>
+					)}
+				</div>
+			)}
+
+			{!entries.length ? (
+				<p className="px-2 py-5 text-center text-[13px] text-ink-3">Nobody on the site right now. Visits and sales appear here the moment they happen.</p>
+			) : (
+				<ul className="space-y-0.5" aria-live="polite" aria-label="Live visitors and sales">
+					{entries.map((e) => {
+						const label = sourceIcon(e.src) || e.src || 'Direct';
+						return (
+							<li key={e.id} className={`flex items-center gap-3 rounded-lg px-2 py-2 text-[13px] ${now - e.at < 5 ? 'animate-[fadein_0.6s_ease-out]' : ''}`}>
+								<span className="w-[18px] text-[15px] leading-none" aria-hidden="true">{flag(e.cc)}</span>
+								<span className="min-w-0 flex-1">
+									{e.sale ? (
+										<span className="flex items-center gap-1.5 font-medium">
+											<CircleDollarSign size={14} className="text-up" aria-hidden="true" />
+											{money(e.sale)} sale{e.city ? ` from ${e.city}` : ''}
+										</span>
+									) : (
+										<span className="flex items-center gap-1.5 truncate">
+											<span className="truncate"><span className="text-ink-2">{e.city || 'Someone'} on</span> {e.page}</span>
+											{e.intentTier === 'hot' && (
+												<span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-accent" title={`Intent score ${e.intentScore ?? 0}/100`}>
+													Hot
+												</span>
+											)}
+											{e.intentTier === 'warm' && (
+												<span className="shrink-0 rounded bg-band px-1.5 py-0.5 font-mono text-[10px] text-ink-2 ring-1 ring-line" title={`Intent score ${e.intentScore ?? 0}/100`}>
+													Warm
+												</span>
+											)}
+										</span>
+									)}
+									<span className="flex items-center gap-1.5 text-[12px] text-ink-3">
+										<SourceIcon icon={sourceIcon(e.src)} label={label} size={12} />
+										{label}
+									</span>
 								</span>
-							)}
-							<span className="flex items-center gap-1.5 text-[12px] text-ink-3">
-								<SourceIcon icon={sourceIcon(e.src)} label={label} size={12} />
-								{label}
-							</span>
-						</span>
-						<span className="tnum shrink-0 text-[12px] text-ink-3">{ago(Math.max(0, now - e.at))}</span>
-					</li>
-				);
-			})}
-		</ul>
+								<span className="tnum shrink-0 text-[12px] text-ink-3">{ago(Math.max(0, now - e.at))}</span>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</div>
 	);
 }
 

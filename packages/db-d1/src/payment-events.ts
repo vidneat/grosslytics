@@ -37,6 +37,8 @@ export async function applyPaymentEvent(
 		paymentId?: string;
 		refundedAt?: number;
 		audit?: { chargedCents: number; feeReported: boolean };
+		/** Purchase-date FX rate snapshot locked atomically with the payment row. */
+		fxSnapshot?: { reportingCurrency: string; minorRate: number };
 	},
 ): Promise<{ processed: boolean; inserted: boolean; refunded: boolean }> {
 	const receipt = `webhook:${event.siteId}:${event.gateway}:${event.id}`;
@@ -79,6 +81,11 @@ export async function applyPaymentEvent(
 			 SELECT ${site}, ${gateway}, ${paymentId}, json_extract(?1, '$.audit.chargedCents'), json_extract(?1, '$.audit.feeReported')
 			 WHERE ${fresh} ON CONFLICT DO NOTHING`,
 		);
+		if (event.fxSnapshot) statements.push(
+			`INSERT INTO payment_fx_rates (site_id, gateway, payment_id, reporting_currency, minor_fx_rate, captured_at)
+			 SELECT ${site}, ${gateway}, ${paymentId}, json_extract(?1, '$.fxSnapshot.reportingCurrency'), json_extract(?1, '$.fxSnapshot.minorRate'), COALESCE(json_extract(?1, '$.payment.createdAt'), unixepoch())
+			 WHERE ${fresh} ON CONFLICT DO NOTHING`,
+		);
 	}
 	if (event.payment || event.paymentId) {
 		statements.push(`INSERT INTO payment_references (site_id, gateway, reference_id, payment_id)
@@ -109,4 +116,69 @@ export async function applyPaymentEvent(
 			!!event.payment && !!results[1]?.results[0]?.processed && !!results[1]?.results[0]?.inserted,
 		refunded: !!results.at(-1)?.results[0]?.refunded,
 	};
+}
+
+/** Records a partial refund on any non-Stripe gateway idempotently and flips payment status to refunded once cumulative refunds reach charged amount. */
+export async function applyPartialRefundEvent(
+	db: D1Database,
+	event: {
+		id: string;
+		siteId: string;
+		gateway: PaymentGateway;
+		refundId: string;
+		references: string[];
+		amountCents: number;
+		refundedAt: number;
+	},
+): Promise<{ processed: boolean; matched: boolean; fullyRefunded: boolean }> {
+	if (!Number.isSafeInteger(event.amountCents) || event.amountCents <= 0 || !event.references.length) {
+		return { processed: false, matched: false, fullyRefunded: false };
+	}
+	const receipt = `webhook:${event.siteId}:${event.gateway}:partial:${event.id}`;
+	const attempt = crypto.randomUUID();
+	const payload = JSON.stringify(event);
+	const fresh = 'EXISTS (SELECT 1 FROM processed_messages WHERE message_id = ?2 AND attempt_id = ?3)';
+	const site = "json_extract(?1, '$.siteId')";
+	const gateway = "json_extract(?1, '$.gateway')";
+	const resolvedPaySql = `(
+		SELECT COALESCE(r.payment_id, p.payment_id)
+		FROM json_each(?1, '$.references') ref
+		LEFT JOIN payment_references r ON r.site_id = ${site} AND r.gateway = ${gateway} AND r.reference_id = ref.value
+		LEFT JOIN payment_records p ON p.site_id = ${site} AND p.gateway = ${gateway} AND p.payment_id = COALESCE(r.payment_id, ref.value)
+		WHERE p.payment_id IS NOT NULL
+		LIMIT 1
+	)`;
+
+	const statements = [
+		`INSERT INTO processed_messages (message_id, attempt_id) SELECT ?2, ?3 ON CONFLICT DO NOTHING`,
+		`SELECT ${fresh} AS processed, ${resolvedPaySql} AS payment_id`,
+		`INSERT INTO payment_partial_refunds (site_id, gateway, refund_id, payment_id, amount_cents, refunded_at)
+		 SELECT ${site}, ${gateway}, json_extract(?1, '$.refundId'), ${resolvedPaySql}, json_extract(?1, '$.amountCents'), json_extract(?1, '$.refundedAt')
+		 WHERE ${fresh} AND ${resolvedPaySql} IS NOT NULL
+		 ON CONFLICT (site_id, gateway, refund_id) DO NOTHING`,
+		`INSERT INTO payment_refunds (payment_id, site_id, gateway, refunded_at)
+		 SELECT p.payment_id, p.site_id, p.gateway, MAX(pr.refunded_at)
+		 FROM payment_records p
+		 LEFT JOIN payment_audit a USING (site_id, gateway, payment_id)
+		 JOIN payment_partial_refunds pr USING (site_id, gateway, payment_id)
+		 WHERE p.site_id = ${site} AND p.gateway = ${gateway} AND p.payment_id = ${resolvedPaySql} AND ${fresh}
+		 GROUP BY p.payment_id, p.site_id, p.gateway
+		 HAVING SUM(pr.amount_cents) >= COALESCE(MAX(a.charged_cents), MAX(p.gross_amount_cents))
+		 ON CONFLICT DO NOTHING`,
+		`UPDATE payment_records SET status = 'refunded'
+		 WHERE site_id = ${site} AND gateway = ${gateway} AND payment_id = ${resolvedPaySql} AND status != 'refunded' AND ${fresh}
+		 AND EXISTS (SELECT 1 FROM payment_refunds r WHERE r.site_id = payment_records.site_id AND r.gateway = payment_records.gateway AND r.payment_id = payment_records.payment_id)`,
+		`SELECT EXISTS (
+			SELECT 1 FROM reported_payments
+			WHERE site_id = ${site} AND gateway = ${gateway} AND payment_id = ${resolvedPaySql} AND reported_status = 'refunded'
+		) AS fully_refunded WHERE ${fresh}`,
+	];
+
+	const results = await db.batch<{ processed?: number; payment_id?: string | null; fully_refunded?: number }>(
+		statements.map((sql) => db.prepare(sql).bind(payload, receipt, attempt)),
+	);
+	const processed = !!results[1]?.results[0]?.processed;
+	const matched = !!results[1]?.results[0]?.payment_id;
+	const fullyRefunded = !!results.at(-1)?.results[0]?.fully_refunded;
+	return { processed, matched, fullyRefunded };
 }

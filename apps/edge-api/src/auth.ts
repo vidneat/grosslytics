@@ -7,6 +7,7 @@ declare module 'hono' {
 	interface ContextVariableMap {
 		liveGrant: LiveGrant;
 		oauthSites?: Array<{ siteId: string; domain: string }>;
+		mcpWritable?: boolean;
 	}
 }
 
@@ -91,6 +92,7 @@ export async function requireToken(
 	const issueTicket = c.req.path === '/api/stats/live-ticket' && c.req.method === 'GET' && !!siteId;
 	if (given && (await isMaster(given, expected))) {
 		if (issueTicket) c.set('liveGrant', { kind: 'master', hash: await hashToken(given), siteId });
+		c.set('mcpWritable', true);
 		return next();
 	}
 
@@ -99,6 +101,7 @@ export async function requireToken(
 		if (!csrfOk) return c.text('Unauthorized', 401);
 		if (await hasSession(c)) {
 			if (issueTicket) c.set('liveGrant', { kind: 'owner', hash: await hashToken(getCookie(c, SESSION_COOKIE)!), siteId });
+			c.set('mcpWritable', true);
 			return next();
 		}
 		return c.text('Unauthorized', 401);

@@ -14,6 +14,13 @@ export const AI_CRAWLER_AGENTS = [
 	'Applebot-Extended',
 	'meta-externalagent',
 	'CCBot',
+	'GrokBot',
+	'DeepSeekBot',
+	'MistralAI-User',
+	'DuckAssistBot',
+	'Amazonbot',
+	'YouBot',
+	'Diffbot',
 ] as const;
 
 /** Source categories for analytics grouping */
@@ -30,8 +37,8 @@ export const SOURCE_CATEGORIES = {
 	MIXED: 'Mixed',
 } as const;
 
-/** Payment gateway identifiers */
-export const PAYMENT_GATEWAYS = [
+/** Signed webhook payment gateway identifiers */
+export const WEBHOOK_GATEWAYS = [
 	'stripe',
 	'razorpay',
 	'polar',
@@ -41,7 +48,12 @@ export const PAYMENT_GATEWAYS = [
 	'cashfree',
 	'revenuecat',
 	'dodo',
+	'lemonsqueezy',
+	'creem',
 ] as const;
+
+/** All payment gateway identifiers (including generic Payments REST API) */
+export const PAYMENT_GATEWAYS = [...WEBHOOK_GATEWAYS, 'custom'] as const;
 
 /** Visitor presence TTL (milliseconds) */
 export const PRESENCE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -52,8 +64,8 @@ export const FOOTER_SNIPPET =
 
 /** Published Cloud plan terms, checked against the control database's checkout catalog. */
 export const CLOUD_PLANS = {
-	starter: { name: 'Starter', events: 100_000, sites: 1, usdMonthly: 7, usdAnnual: 70, inrMonthly: 699 },
-	growth: { name: 'Growth', events: 500_000, sites: 10, usdMonthly: 29, usdAnnual: 288, inrMonthly: 1499 },
-	agency: { name: 'Agency', events: 2_000_000, sites: null, usdMonthly: 59, usdAnnual: 588, inrMonthly: 2999 },
+	starter: { name: 'Starter', events: 50_000, sites: 1, usdMonthly: 9, usdAnnual: 90, inrMonthly: 799 },
+	growth: { name: 'Growth', events: 500_000, sites: 10, usdMonthly: 29, usdAnnual: 290, inrMonthly: 2499 },
+	agency: { name: 'Agency', events: 2_000_000, sites: null, usdMonthly: 79, usdAnnual: 790, inrMonthly: 5999 },
 } as const;
 export type CloudPlanTier = keyof typeof CLOUD_PLANS;

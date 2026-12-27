@@ -550,6 +550,8 @@ const GATEWAYS = [
 	['gumroad', 'Gumroad', 'make up a long random key; it goes at the end of the ping URL as &key=…'],
 	['paypal', 'PayPal', 'client_id:client_secret:webhook_id from developer.paypal.com; add :sandbox for a sandbox app'],
 	['dodo', 'Dodo Payments', 'Developer → Webhooks → your endpoint → Signing secret (whsec_…)'],
+	['lemonsqueezy', 'Lemon Squeezy', 'Settings → Webhooks → your endpoint → Signing secret'],
+	['creem', 'Creem', 'Developers → Webhooks → your endpoint → Signing secret'],
 	['revenuecat', 'RevenueCat', 'Integrations → Webhooks → the Authorization header value you set'],
 ] as const;
 

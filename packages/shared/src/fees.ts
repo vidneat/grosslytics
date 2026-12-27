@@ -28,6 +28,9 @@ const GATEWAY_FEES: Record<PaymentGateway, { fixedCents: number; percentBps: num
 	cashfree: { fixedCents: 0, percentBps: 195 },
 	revenuecat: { fixedCents: 0, percentBps: 0 },
 	dodo: { fixedCents: 40, percentBps: 400 },
+	lemonsqueezy: { fixedCents: 50, percentBps: 500 },
+	creem: { fixedCents: 40, percentBps: 390 },
+	custom: { fixedCents: 0, percentBps: 0 },
 };
 
 /**
@@ -78,5 +81,29 @@ export function maskEmail(email: string): string {
 	const [local, domain] = email.split('@');
 	if (!local || !domain) return '***@***';
 	return `${local[0]}***@${domain}`;
+}
+
+/** USD per 1M tokens [input, output] for common LLM models; used when caller omits explicit costMicroUsd. */
+const AI_MODEL_RATES_PER_M: ReadonlyArray<[RegExp, number, number]> = [
+	[/claude-3-5-haiku|claude-haiku/i, 0.8, 4.0],
+	[/claude-3-5-sonnet|claude-3-7-sonnet|claude-sonnet-4/i, 3.0, 15.0],
+	[/claude-opus/i, 15.0, 75.0],
+	[/gpt-4o-mini|gpt-4\.1-mini|gpt-5-mini/i, 0.15, 0.6],
+	[/gpt-4\.1-nano|gpt-5-nano/i, 0.1, 0.4],
+	[/gpt-4o|gpt-4\.1|gpt-5/i, 2.5, 10.0],
+	[/o3-mini|o4-mini/i, 1.1, 4.4],
+	[/gemini-2\.[05]-flash|gemini-flash/i, 0.15, 0.6],
+	[/gemini-2\.[05]-pro|gemini-pro/i, 1.25, 10.0],
+	[/deepseek-chat|deepseek-v3/i, 0.27, 1.1],
+	[/deepseek-reasoner|deepseek-r1/i, 0.55, 2.19],
+	[/mistral-small/i, 0.1, 0.3],
+	[/mistral-large/i, 2.0, 6.0],
+];
+
+/** Estimates LLM call cost in micro-USD (1e-6 USD). Returns 0 for unknown models when no explicit cost is supplied. */
+export function estimateAiCostMicroUsd(model: string, inputTokens: number, outputTokens: number): number {
+	const hit = AI_MODEL_RATES_PER_M.find(([re]) => re.test(model));
+	if (!hit) return 0;
+	return Math.max(0, Math.round(inputTokens * hit[1] + outputTokens * hit[2]));
 }
 

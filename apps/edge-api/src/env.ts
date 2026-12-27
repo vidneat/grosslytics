@@ -27,4 +27,14 @@ export interface Bindings {
 	RETENTION_PRUNE_ROUNDS?: string;
 	SITE_SECRETS_KEY?: string;
 	WEBHOOK_SITE_ID?: string;
+	AI?: { run(model: string, input: Record<string, unknown>): Promise<unknown> };
+	AI_PROVIDER?: 'openai' | 'anthropic' | 'gemini' | 'workers-ai';
+	AI_API_KEY?: string;
+	AI_MODEL?: string;
+	AI_BASE_URL?: string;
+	GOOGLE_OAUTH_CLIENT_ID?: string;
+	GOOGLE_OAUTH_CLIENT_SECRET?: string;
+	GOOGLE_ADS_DEVELOPER_TOKEN?: string;
+	META_OAUTH_APP_ID?: string;
+	META_OAUTH_APP_SECRET?: string;
 }

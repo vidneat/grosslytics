@@ -35,7 +35,7 @@ import {
 	X,
 } from 'lucide-react';
 import type { DashboardData, DashCustomRange, DashSale, FunnelStep, FunnelStepKind } from '@grosslytics/shared/dashboard';
-import { DASH_RANGES, DEFAULT_FUNNEL_STEPS, formatDuration, MAX_FUNNEL_STEPS, RETENTION_DAYS, sourceIcon } from '@grosslytics/shared/dashboard';
+import { DASH_DIMENSIONS, DASH_RANGES, DEFAULT_FUNNEL_STEPS, formatDuration, MAX_FUNNEL_STEPS, RETENTION_DAYS, sourceIcon } from '@grosslytics/shared/dashboard';
 import { formatNativeMoney } from '@grosslytics/shared/money';
 import { $dashboardFilters, setAttributionModel, setDateRange, setRevenueMode } from '../../stores/filterStore.js';
 import { copyText } from '../../lib/clipboard';
@@ -65,14 +65,17 @@ import { ApiTokens, CloudBilling, Connect, FooterGate, InstallSnippet, PaymentWe
 import { isReleaseTag, RELEASES_URL } from '@grosslytics/shared/release';
 import { buildDemo, DEMO_NOW, flag, journeyFor, type Dimension, type Filter, type Metric, type Mode, type Model, type Range } from './demo';
 import { ATTRIBUTION_REASONS, gatewayLabel, JourneyDrawer, LiveFeed } from './live';
-import { AdSpendCsv, AiCrawlers, ClickMap, StripeAuditExport, StripeImport } from './extras';
+import { AdSpendCsv, AiConfigCard, AiCrawlers, AlertsManager, AnomalyBanner, ClickMap, GscImportCard, IntegrationsCard, PaymentsApiKeys, SearchKeywordsPanel, StripeAuditExport, StripeImport } from './extras';
+import { AiAnalystDrawer } from './AiAnalystDrawer';
 import { ShareCardStudio, type ShareStudioRequest } from './ShareCardStudio';
 import { BarList, CurrencyContext, Delta, Panel, SourceIcon, compact, downloadCsv, num, useMoney, type ListRow } from './ui';
 
 const MODELS = [
 	{ id: 'first', label: 'First touch' },
 	{ id: 'last', label: 'Last touch' },
+	{ id: 'last_non_direct', label: 'Last non-direct' },
 	{ id: 'linear', label: 'Linear' },
+	{ id: 'time_decay', label: 'Time decay' },
 ] as const;
 const MODES = [
 	{ id: 'gross', label: 'Gross' },
@@ -144,6 +147,7 @@ const FUNNEL_KINDS: ReadonlyArray<{ id: FunnelStepKind; label: string }> = [
 	{ id: 'visit', label: 'Visited site' },
 	{ id: 'page', label: 'Viewed page' },
 	{ id: 'goal', label: 'Goal' },
+	{ id: 'scroll', label: 'Scrolled ≥ %' },
 	{ id: 'payment', label: 'Paid' },
 ];
 
@@ -199,7 +203,7 @@ function FunnelEditor({ initial, onSave, onCancel }: { initial: readonly FunnelS
 						<select
 							className={field}
 							value={s.kind}
-							onChange={(e) => update(i, { kind: e.target.value as FunnelStepKind, match: e.target.value === 'page' ? s.match || '/pricing' : undefined })}
+							onChange={(e) => update(i, { kind: e.target.value as FunnelStepKind, match: e.target.value === 'page' ? s.match || '/pricing' : e.target.value === 'scroll' ? s.match || '50' : undefined })}
 							aria-label={`Step ${i + 1} type`}
 						>
 							{FUNNEL_KINDS.map((k) => (
@@ -220,14 +224,14 @@ function FunnelEditor({ initial, onSave, onCancel }: { initial: readonly FunnelS
 							</button>
 						)}
 					</div>
-					{(s.kind === 'page' || s.kind === 'goal') && (
+					{(s.kind === 'page' || s.kind === 'goal' || s.kind === 'scroll') && (
 						<input
 							className={`${field} w-full font-mono`}
 							value={s.match ?? ''}
 							onChange={(e) => update(i, { match: e.target.value })}
-							placeholder={s.kind === 'page' ? 'Path prefix, e.g. /plans' : 'Goal name (blank = any goal)'}
+							placeholder={s.kind === 'page' ? 'Path prefix, e.g. /plans' : s.kind === 'scroll' ? 'Minimum scroll %, e.g. 50' : 'Goal name (blank = any goal)'}
 							aria-label={`Step ${i + 1} match`}
-							required={s.kind === 'page'}
+							required={s.kind === 'page' || s.kind === 'scroll'}
 							maxLength={200}
 						/>
 					)}
@@ -265,7 +269,20 @@ function FunnelEditor({ initial, onSave, onCancel }: { initial: readonly FunnelS
 const MODE_LABEL: Record<Mode, string> = { gross: 'Gross revenue', net: 'Net revenue', profit: 'After fees & ad spend' };
 const MODE_SHORT: Record<Mode, string> = { gross: 'Gross', net: 'Net', profit: 'Profit' };
 const RETENTION_LABEL: Record<number, string> = { 0: 'forever', 730: '2 years', 365: '1 year', 180: '6 months', 90: '90 days' };
-const DIM_LABEL: Record<Dimension, string> = { source: 'Source', page: 'Page', country: 'Country', device: 'Device' };
+const DIM_LABEL: Record<Dimension, string> = {
+	source: 'Source',
+	page: 'Page',
+	country: 'Country',
+	device: 'Device',
+	campaign: 'Campaign',
+	medium: 'Medium',
+	category: 'Category',
+	browser: 'Browser',
+	os: 'OS',
+	city: 'City',
+	gateway: 'Gateway',
+	plan: 'Plan',
+};
 
 type Source = 'demo' | 'api';
 
@@ -300,10 +317,10 @@ function readUrlState(): { range?: Range; custom?: DashCustomRange; model?: Mode
 	const isoRe = /^\d{4}-\d{2}-\d{2}$/;
 	const custom = range === 'custom' && from && to && isoRe.test(from) && isoRe.test(to) ? { from, to } : undefined;
 	const rawModel = p.get('model');
-	const model = rawModel === 'first' || rawModel === 'last' || rawModel === 'linear' ? rawModel : undefined;
+	const model = rawModel === 'first' || rawModel === 'last' || rawModel === 'linear' || rawModel === 'last_non_direct' || rawModel === 'time_decay' ? rawModel : undefined;
 	const rawMode = p.get('mode');
 	const mode = rawMode === 'gross' || rawMode === 'net' || rawMode === 'profit' ? rawMode : undefined;
-	const filters: Filter[] = (['source', 'page', 'country', 'device'] as const).flatMap((dim) => {
+	const filters: Filter[] = DASH_DIMENSIONS.flatMap((dim) => {
 		const value = p.get(dim);
 		return value ? [{ dim, value }] : [];
 	});
@@ -589,6 +606,8 @@ function Workspace(props: {
 	const [spotlightKey, setSpotlightKey] = useState<string | null>(null);
 	const [studioReq, setStudioReq] = useState<ShareStudioRequest | null>(null);
 	const [studioOpen, setStudioOpen] = useState(false);
+	const [askOpen, setAskOpen] = useState(false);
+	const [editingFunnel, setEditingFunnel] = useState(false);
 
 	const openStudio = useCallback((req?: ShareStudioRequest) => {
 		setStudioReq(req ?? null);
@@ -884,7 +903,6 @@ function Workspace(props: {
 			setRefresh((r) => r + 1);
 		});
 
-	const [editingFunnel, setEditingFunnel] = useState(false);
 	const ownNotes = d.annotations.filter((a) => a.id != null);
 	const settings = isOwner && conn && (
 		<div className="mx-auto max-w-3xl space-y-5">
@@ -936,8 +954,13 @@ function Workspace(props: {
 					)}
 				</div>
 			</Panel>
-			<InstallSnippet key={conn.siteId} siteId={conn.siteId} api={conn.api} inSettings />
-			{props.payments && <PaymentWebhooks key={conn.siteId} conn={conn} connected={props.payments} onChange={props.onPayments} />}
+			<InstallSnippet key={`install-${conn.siteId}`} siteId={conn.siteId} api={conn.api} inSettings />
+			{props.payments && <PaymentWebhooks key={`payments-${conn.siteId}`} conn={conn} connected={props.payments} onChange={props.onPayments} />}
+			<PaymentsApiKeys conn={conn} />
+			<AlertsManager conn={conn} />
+			<AiConfigCard conn={conn} />
+			<IntegrationsCard conn={conn} onSynced={() => setRefresh((r) => r + 1)} />
+			<GscImportCard conn={conn} onImported={() => setRefresh((r) => r + 1)} />
 			<StripeImport conn={conn} onDone={() => setRefresh((r) => r + 1)} />
 			<AdSpendCsv conn={conn} onSaved={() => setRefresh((r) => r + 1)} />
 			<Panel title="Chart notes" icon={<StickyNote size={15} />}>
@@ -1037,6 +1060,16 @@ function Workspace(props: {
 							<Segmented label="Revenue" value={mode} options={MODES} onChange={setRevenueMode} />
 							<Segmented label="Date range" value={range} options={RANGES} onChange={setDateRange} />
 							<CustomRange value={custom} onApply={(from, to) => setDateRange('custom', { from, to })} />
+							{full && !isPublicView && view === 'dashboard' && isOwner && conn && (
+								<button
+									type="button"
+									onClick={() => setAskOpen(true)}
+									className="btn-ledger inline-flex items-center gap-1.5 !py-1.5 !text-[12.5px]"
+								>
+									<Sparkles size={13} className="text-accent" aria-hidden="true" />
+									<span>Ask AI</span>
+								</button>
+							)}
 							{full && !isPublicView && view === 'dashboard' && (
 								<button
 									type="button"
@@ -1111,6 +1144,8 @@ function Workspace(props: {
 									so sales are matched to visitors.
 								</p>
 							)}
+
+							{isOwner && conn && <AnomalyBanner conn={conn} />}
 
 							{/* Editorial Attribution Spotlight Strip — screenshot-ready story bar */}
 							{full && spotlightStory && (
@@ -1358,7 +1393,7 @@ function Workspace(props: {
 
 								{showLive && (
 									<Panel title="Live" icon={<Radio size={14} />} className="lg:col-span-4" action={<span className="tnum font-mono text-[11px] text-ink-3">{online} active</span>}>
-										<LiveFeed entries={isOwner ? live.entries : undefined} />
+										<LiveFeed entries={isOwner ? live.entries : undefined} hot={isOwner ? live.hot : 0} conn={isOwner ? conn : undefined} />
 									</Panel>
 								)}
 							</div>
@@ -1583,8 +1618,8 @@ function Workspace(props: {
 													</div>
 												}
 											>
-												{t.gross !== 0 || t.fee !== 0 || t.ad !== 0 ? (
-													<ProfitBridge gross={t.gross} fee={t.fee} ad={t.ad} />
+												{t.gross !== 0 || t.fee !== 0 || t.ad !== 0 || (t.aiCogs ?? 0) !== 0 ? (
+													<ProfitBridge gross={t.gross} fee={t.fee} ad={t.ad} aiCogs={t.aiCogs ?? 0} />
 												) : (
 													<p className="px-3 py-4 text-[13px] text-ink-3">Fees and ad spend appear here as they’re recorded.</p>
 												)}
@@ -1716,10 +1751,13 @@ function Workspace(props: {
 									</div>
 
 									{isOwner && conn && (
-										<div className="grid gap-5 lg:grid-cols-2">
-											<AiCrawlers conn={conn} range={String(rangeQuery(range, custom))} />
-											<ClickMap conn={conn} range={String(rangeQuery(range, custom))} />
-										</div>
+										<>
+											<div className="grid gap-5 lg:grid-cols-2">
+												<AiCrawlers conn={conn} range={String(rangeQuery(range, custom))} />
+												<ClickMap conn={conn} range={String(rangeQuery(range, custom))} />
+											</div>
+											<SearchKeywordsPanel conn={conn} range={String(rangeQuery(range, custom))} />
+										</>
 									)}
 								</>
 							)}
@@ -1728,6 +1766,19 @@ function Workspace(props: {
 				</div>
 
 				<JourneyDrawer sale={sale} onClose={closeSale} loadJourney={loadJourney} />
+
+				{isOwner && conn && (
+					<AiAnalystDrawer
+						open={askOpen}
+						onClose={() => setAskOpen(false)}
+						conn={conn}
+						range={range}
+						custom={custom}
+						model={model}
+						mode={mode}
+						filters={filters}
+					/>
+				)}
 
 				{full && (
 					<ShareCardStudio

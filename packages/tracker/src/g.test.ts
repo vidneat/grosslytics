@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 
 /** Runs the built g.js against a minimal fake browser and records every beacon it sends. */
-function load(search = '', referrer = '', anchors: Array<{ href: string }> = [], opts: { origin?: string; root?: string } = {}) {
+function load(search = '', referrer = '', anchors: Array<{ href: string }> = [], opts: { origin?: string; root?: string; domains?: string } = {}) {
 	const sent: any[] = [];
 	const replaced: string[] = [];
 	const handlers: Record<string, () => void> = {};
@@ -11,7 +11,12 @@ function load(search = '', referrer = '', anchors: Array<{ href: string }> = [],
 		const m = new Map<string, string>();
 		return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 	};
-	const attrs: Record<string, string> = { 'data-site-id': 's1', 'data-api': 'http://a/api/event', ...(opts.root ? { 'data-root': opts.root } : {}) };
+	const attrs: Record<string, string> = {
+		'data-site-id': 's1',
+		'data-api': 'http://a/api/event',
+		...(opts.root ? { 'data-root': opts.root } : {}),
+		...(opts.domains ? { 'data-domains': opts.domains } : {}),
+	};
 	const doc: any = {
 		currentScript: { getAttribute: (k: string) => attrs[k] ?? null },
 		referrer,
@@ -83,8 +88,19 @@ test('a sub-second bounce still sends one leave', () => {
 test('tagged links name the source; own-site referrers keep the visit source', () => {
 	expect(load('?utm_source=newsletter&utm_medium=email').sent[0]).toMatchObject({ src: 'newsletter', um: 'email' });
 	expect(load('', 'https://news.ycombinator.com/item').sent[0]).toMatchObject({ src: 'news.ycombinator.com' });
-	expect(load('', 'https://chatgpt.com/').sent[0]).toMatchObject({ src: 'chatgpt.com (AI)' });
+	expect(load('', 'https://chatgpt.com/').sent[0]).toMatchObject({ src: 'chatgpt.com' });
 	expect(load('', 'https://acme.io/blog').sent[0]).toMatchObject({ src: 'Direct (Typed/Bookmark)' });
+});
+
+test('captures utm_content, utm_term, ad click IDs, cross-domain links, and identify()', () => {
+	const links = [{ href: 'https://app.otherbrand.io/signup' }, { href: 'https://untrusted.com/x' }];
+	const p = load('?utm_source=google&utm_medium=cpc&utm_campaign=q4&utm_content=hero_a&utm_term=saas+analytics&gclid=G123&fbclid=F456&ignored=1', '', links, { domains: 'otherbrand.io' });
+	expect(p.sent[0]).toMatchObject({ us: 'google', um: 'cpc', uc: 'q4', un: 'hero_a', ut: 'saas analytics', cid: 'gclid=G123&fbclid=F456' });
+	const vid = p.sent[0].vid;
+	expect(new URL(links[0]!.href).searchParams.get('_glv')).toBe(vid);
+	expect(new URL(links[1]!.href).search).toBe('');
+	p.g.grosslytics.identify('founder@acme.io');
+	expect(p.sent.at(-1)).toMatchObject({ t: 'identify', n: 'founder@acme.io', vid });
 });
 
 test('single-page apps: each path change closes the old page and counts the new one', () => {

@@ -8,6 +8,9 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { apiToml, checkDeployment, databaseId, deployedHost, DIR, download, downloadFree, ensure, guessZone, hashPassword, isHost, loadState, noindex, savedEdition, saveState, secureOrigin, unpack, webToml, wrangler, type InstallState } from './install.js';
 import { isNewerRelease, isReleaseTag, latestRelease } from '@grosslytics/shared/release';
+import type { DashMode, DashModel, DashRange } from '@grosslytics/shared/dashboard';
+import { fetchDashboard, formatSalesReport, formatStatsReport, loadCliConfig, resolveConnection, saveCliConfig, streamLive } from './analytics.js';
+import { formatDoctorReport, runDoctor } from './doctor.js';
 import pkg from '../package.json' with { type: 'json' };
 
 const program = new Command();
@@ -201,14 +204,17 @@ program
 	.command('mcp')
 	.description('Run the Grosslytics MCP server over stdio (for Claude Code, Cursor, Windsurf)')
 	.option('--site <siteId>', 'Grosslytics Site ID')
-	.option('--url <origin>', 'Grosslytics API origin', 'https://grosslytics.com')
+	.option('--url <origin>', 'Grosslytics API origin')
 	.action((opts) => {
-		const token = process.env.GROSSLYTICS_API_TOKEN;
-		if (!opts.site || !token) {
-			process.stderr.write('Usage: GROSSLYTICS_API_TOKEN=... grosslytics mcp --site <siteId> [--url <origin>]\n');
+		const saved = loadCliConfig();
+		const token = process.env.GROSSLYTICS_API_TOKEN || saved.token;
+		const site = opts.site || process.env.GROSSLYTICS_SITE_ID || saved.siteId;
+		const url = opts.url || process.env.GROSSLYTICS_URL || saved.url || 'https://grosslytics.com';
+		if (!site || !token) {
+			process.stderr.write('Usage: GROSSLYTICS_API_TOKEN=... grosslytics mcp --site <siteId> [--url <origin>] (or run `grosslytics login`)\n');
 			process.exit(1);
 		}
-		const endpoint = `${secureOrigin(opts.url, true)}/api/mcp?site=${encodeURIComponent(opts.site)}`;
+		const endpoint = `${secureOrigin(url, true)}/api/mcp?site=${encodeURIComponent(site)}`;
 		const reply = (msg: unknown) => process.stdout.write(`${JSON.stringify(msg)}\n`);
 
 		createInterface({ input: process.stdin }).on('line', async (line) => {
@@ -236,6 +242,109 @@ program
 				if (id !== null) reply({ jsonrpc: '2.0', id, error: { code: -32000, message: String(err) } });
 			}
 		});
+	});
+
+// 3. Developer Analytics CLI commands: login, stats, sales, live, doctor
+program
+	.command('login')
+	.description('Save Grosslytics API origin, default site ID, and API token locally (~/.config/grosslytics/config.json)')
+	.option('--url <origin>', 'Grosslytics API origin (e.g. https://grosslytics.com or https://analytics.acme.io)')
+	.option('--site <siteId>', 'Default Site ID (gl_…)')
+	.option('--token <token>', 'API token (gl_pat_… or master API_TOKEN)')
+	.action(async (opts: { url?: string; site?: string; token?: string }) => {
+		const prev = loadCliConfig();
+		const urlInput = opts.url || (await text({ message: 'Grosslytics API URL', initialValue: prev.url || 'https://grosslytics.com' }));
+		if (isCancel(urlInput)) throw new Error('Cancelled.');
+		const url = secureOrigin(String(urlInput).trim(), true);
+
+		const siteInput = opts.site || (await text({ message: 'Default Site ID (optional)', initialValue: prev.siteId || '', placeholder: 'gl_…' }));
+		if (isCancel(siteInput)) throw new Error('Cancelled.');
+
+		const tokenInput = opts.token || (await secret({ message: 'API token (gl_pat_… or API_TOKEN)' }));
+		if (isCancel(tokenInput)) throw new Error('Cancelled.');
+		const token = String(tokenInput).trim();
+		if (!token) throw new Error('Token is required.');
+
+		const savedPath = saveCliConfig({ url, siteId: String(siteInput).trim() || undefined, token });
+		outro(`Saved credentials to ${pc.cyan(savedPath)} (mode 0600).`);
+	});
+
+program
+	.command('stats')
+	.description('Show revenue, profit, and top channels in your terminal')
+	.option('--site <siteId>', 'Site ID')
+	.option('--url <origin>', 'Grosslytics API origin')
+	.option('--token <token>', 'API token')
+	.option('--range <range>', 'Date range: 24h, 7d, 30d, 90d, 12m, custom', '30d')
+	.option('--from <date>', 'Custom start date YYYY-MM-DD')
+	.option('--to <date>', 'Custom end date YYYY-MM-DD')
+	.option('--model <model>', 'Attribution model: first, last, linear, last_non_direct, time_decay', 'first')
+	.option('--mode <mode>', 'Revenue mode: gross, net, profit', 'profit')
+	.option('--source <source>', 'Filter by source (prefix ! to exclude)')
+	.option('--country <cc>', 'Filter by 2-letter country code')
+	.option('--json', 'Print raw JSON response')
+	.action(async (opts) => {
+		const conn = resolveConnection(opts);
+		const data = await fetchDashboard(conn, {
+			range: opts.range as DashRange,
+			from: opts.from,
+			to: opts.to,
+			model: opts.model as DashModel,
+			mode: opts.mode as DashMode,
+			source: opts.source,
+			country: opts.country,
+		});
+		if (opts.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
+		else process.stdout.write(`${formatStatsReport(data, { range: opts.range, model: opts.model, mode: opts.mode })}\n`);
+	});
+
+program
+	.command('sales')
+	.description('List recent attributed sales with net kept and first/last touch')
+	.option('--site <siteId>', 'Site ID')
+	.option('--url <origin>', 'Grosslytics API origin')
+	.option('--token <token>', 'API token')
+	.option('--range <range>', 'Date range: 24h, 7d, 30d, 90d, 12m', '30d')
+	.option('--limit <n>', 'Number of sales to display', '10')
+	.option('--json', 'Print raw JSON sales list')
+	.action(async (opts) => {
+		const conn = resolveConnection(opts);
+		const data = await fetchDashboard(conn, { range: opts.range as DashRange, model: 'first', mode: 'net' });
+		const limit = Math.max(1, Math.min(50, Number(opts.limit) || 10));
+		if (opts.json) process.stdout.write(`${JSON.stringify(data.sales.slice(0, limit), null, 2)}\n`);
+		else process.stdout.write(`${formatSalesReport(data, limit)}\n`);
+	});
+
+program
+	.command('live')
+	.description('Stream live online visitors and real-time sales via WebSocket')
+	.option('--site <siteId>', 'Site ID')
+	.option('--url <origin>', 'Grosslytics API origin')
+	.option('--token <token>', 'API token')
+	.action(async (opts) => {
+		const conn = resolveConnection(opts);
+		await streamLive(conn);
+	});
+
+program
+	.command('doctor')
+	.description('Verify tracker installation, first-party setup, CORS, and webhooks for a site')
+	.requiredOption('--site <domain>', 'Website domain to diagnose (e.g. acme.io)')
+	.option('--api <origin>', 'Override Grosslytics API origin')
+	.option('--site-id <siteId>', 'Override Site ID')
+	.option('--token <token>', 'Optional API token to also check webhooks & API auth')
+	.option('--json', 'Print JSON diagnostics')
+	.action(async (opts) => {
+		const saved = loadCliConfig();
+		const report = await runDoctor({
+			domain: opts.site,
+			api: opts.api || process.env.GROSSLYTICS_URL || saved.url,
+			siteId: opts.siteId || process.env.GROSSLYTICS_SITE_ID || saved.siteId,
+			token: opts.token || process.env.GROSSLYTICS_API_TOKEN || saved.token,
+		});
+		if (opts.json) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+		else process.stdout.write(`${formatDoctorReport(report)}\n`);
+		if (!report.ok) process.exitCode = 1;
 	});
 
 program.parseAsync().catch((error: Error) => {

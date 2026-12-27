@@ -1,7 +1,7 @@
 import type { PAYMENT_GATEWAYS, SOURCE_CATEGORIES } from './constants.js';
 
 /** Core event types */
-export type EventType = 'pageview' | 'leave' | 'goal' | 'ai_crawl' | 'click';
+export type EventType = 'pageview' | 'leave' | 'goal' | 'ai_crawl' | 'click' | 'identify';
 
 /** Payment gateway identifiers */
 export type PaymentGateway = (typeof PAYMENT_GATEWAYS)[number];
@@ -10,7 +10,7 @@ export type PaymentGateway = (typeof PAYMENT_GATEWAYS)[number];
 export type SourceCategory = (typeof SOURCE_CATEGORIES)[keyof typeof SOURCE_CATEGORIES];
 
 /** Attribution model identifiers */
-export type AttributionModel = 'first' | 'last' | 'linear';
+export type AttributionModel = 'first' | 'last' | 'linear' | 'last_non_direct' | 'time_decay';
 
 /** Device type classification */
 export type DeviceType = 'desktop' | 'mobile' | 'tablet';
@@ -46,6 +46,12 @@ export interface BeaconPayload {
 	um?: string;
 	/** UTM campaign */
 	uc?: string;
+	/** UTM content */
+	un?: string;
+	/** UTM term */
+	ut?: string;
+	/** Compact ad click IDs (e.g. gclid=...&fbclid=...) */
+	cid?: string;
 	/** Custom metadata JSON */
 	meta?: string;
 }
@@ -91,10 +97,14 @@ export interface ChannelStats {
 	rpvCents: number;
 }
 
+export type IntentTier = 'cold' | 'warm' | 'hot';
+
 /** Real-time presence data broadcast via Durable Object WebSocket */
 export interface LivePresenceUpdate {
 	type: 'presence';
 	onlineVisitors: number;
+	hotVisitors?: number;
+	estValueCents?: number;
 	recentVisitors: Array<{
 		visitorId: string;
 		page: string;
@@ -102,6 +112,10 @@ export interface LivePresenceUpdate {
 		country: string;
 		city: string;
 		timestamp: number;
+		lat?: number;
+		lon?: number;
+		intentScore?: number;
+		intentTier?: IntentTier;
 	}>;
 }
 

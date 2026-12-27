@@ -1,6 +1,21 @@
 import { eventAttribution } from '@grosslytics/shared/attribution';
 import type { EnrichedEvent } from '@grosslytics/shared/types';
 
+const ALLOWED_CLICK_ID_KEYS = new Set(['gclid', 'fbclid', 'ttclid', 'msclkid', 'li_fat_id', 'twclid', 'rdt_cid']);
+
+function parseClickIds(cid?: string): Array<{ network: string; clickId: string }> {
+	if (!cid) return [];
+	const out: Array<{ network: string; clickId: string }> = [];
+	for (const part of cid.split('&')) {
+		const eq = part.indexOf('=');
+		if (eq <= 0) continue;
+		const network = part.slice(0, eq).trim();
+		const clickId = part.slice(eq + 1).trim().slice(0, 256);
+		if (clickId && ALLOWED_CLICK_ID_KEYS.has(network)) out.push({ network, clickId });
+	}
+	return out;
+}
+
 /** Claim messages and apply every counter in the same transaction. Redeliveries select no rows. */
 export async function ingestEvents(
 	db: D1Database,
@@ -17,6 +32,7 @@ export async function ingestEvents(
 					id: `queue:${id}`,
 					...body,
 					...eventAttribution(body),
+					cids: parseClickIds(body.cid),
 				},
 			]),
 		).values(),
@@ -33,7 +49,7 @@ export async function ingestEvents(
 		 last_seen_at, last_source, last_category, last_utm_source, last_utm_campaign, country, city, device_type, os, browser, total_sessions, total_active_read_sec, max_scroll_pct)
 		 SELECT e->>'$.sid', e->>'$.vid', e->>'$.createdAt', e->>'$.src', e->>'$.category', e->>'$.us', e->>'$.um', e->>'$.uc', e->>'$.n',
 		 e->>'$.createdAt', e->>'$.src', e->>'$.category', e->>'$.us', e->>'$.uc', e->>'$.country', e->>'$.city', e->>'$.deviceType', e->>'$.os', e->>'$.browser', 1, e->>'$.dur', e->>'$.sd'
-		 FROM incoming WHERE e->>'$.src' != '' ORDER BY e->>'$.createdAt'
+		 FROM incoming WHERE e->>'$.src' != '' AND e->>'$.t' != 'identify' ORDER BY e->>'$.createdAt'
 		 ON CONFLICT (site_id, visitor_id) DO UPDATE SET
 		 first_source = CASE WHEN last_seen_at = 0 OR excluded.first_seen_at < first_seen_at THEN excluded.first_source ELSE first_source END,
 		 first_category = CASE WHEN last_seen_at = 0 OR excluded.first_seen_at < first_seen_at THEN excluded.first_category ELSE first_category END,
@@ -55,16 +71,35 @@ export async function ingestEvents(
 		 last_seen_at, last_source, last_category, country, city, device_type, os, browser, total_sessions, total_active_read_sec, max_scroll_pct)
 		 SELECT e->>'$.sid', e->>'$.vid', e->>'$.createdAt', 'Direct (Typed/Bookmark)', 'Direct', e->>'$.n',
 		 0, 'Direct (Typed/Bookmark)', 'Direct', e->>'$.country', e->>'$.city', e->>'$.deviceType', e->>'$.os', e->>'$.browser', 1, e->>'$.dur', e->>'$.sd'
-		 FROM incoming WHERE e->>'$.src' = '' ORDER BY e->>'$.createdAt'
+		 FROM incoming WHERE e->>'$.src' = '' AND e->>'$.t' != 'identify' ORDER BY e->>'$.createdAt'
 		 ON CONFLICT (site_id, visitor_id) DO UPDATE SET
 		 last_seen_at = CASE WHEN last_seen_at > 0 THEN MAX(last_seen_at, excluded.first_seen_at) ELSE 0 END, total_sessions = total_sessions + 1,
 		 total_active_read_sec = total_active_read_sec + excluded.total_active_read_sec, max_scroll_pct = MAX(max_scroll_pct, excluded.max_scroll_pct)`,
+		// Capture ad click IDs + utm_content/utm_term for CAPI and creative-level attribution
+		`${incoming} INSERT INTO visitor_click_ids (site_id, visitor_id, network, click_id, utm_content, utm_term, captured_at)
+		 SELECT e->>'$.sid', e->>'$.vid', c.value->>'$.network', c.value->>'$.clickId', e->>'$.un', e->>'$.ut', e->>'$.createdAt'
+		 FROM incoming, json_each(e, '$.cids') c WHERE true
+		 ON CONFLICT (site_id, visitor_id, network) DO UPDATE SET
+		 click_id = excluded.click_id,
+		 utm_content = COALESCE(excluded.utm_content, visitor_click_ids.utm_content),
+		 utm_term = COALESCE(excluded.utm_term, visitor_click_ids.utm_term),
+		 captured_at = MAX(visitor_click_ids.captured_at, excluded.captured_at)`,
+		// Cross-device identity stitching from edge-hashed grosslytics.identify() calls
+		`${incoming} INSERT INTO visitor_identities (site_id, identity_hash, visitor_id, linked_at)
+		 SELECT e->>'$.sid', e->>'$.n', e->>'$.vid', e->>'$.createdAt'
+		 FROM incoming WHERE e->>'$.t' = 'identify' AND length(e->>'$.n') = 64
+		 ON CONFLICT DO NOTHING`,
+		`${incoming} UPDATE visitors AS v SET customer_email_hash = COALESCE(v.customer_email_hash, (
+		 SELECT e->>'$.n' FROM incoming WHERE e->>'$.t' = 'identify' AND length(e->>'$.n') = 64 AND e->>'$.sid' = v.site_id AND e->>'$.vid' = v.visitor_id LIMIT 1
+		 )) WHERE v.customer_email_hash IS NULL AND EXISTS (
+		 SELECT 1 FROM incoming WHERE e->>'$.t' = 'identify' AND length(e->>'$.n') = 64 AND e->>'$.sid' = v.site_id AND e->>'$.vid' = v.visitor_id
+		 )`,
 		`${incoming} INSERT INTO events (site_id, visitor_id, session_id, event_type, event_name, source, referrer, scroll_depth, duration_sec, meta_json, created_at)
 		 SELECT e->>'$.sid', e->>'$.vid', e->>'$.ses', e->>'$.t', e->>'$.n',
 		 COALESCE(NULLIF(e->>'$.src', ''), (SELECT v.last_source FROM visitors v WHERE v.site_id = e->>'$.sid' AND v.visitor_id = e->>'$.vid'), 'Direct (Typed/Bookmark)'),
 		 e->>'$.ref', e->>'$.sd', e->>'$.dur',
 		 CASE WHEN e->>'$.src' = '' AND COALESCE(e->>'$.um', '') = '' THEN json_set(e->>'$.meta', '$._grosslytics.category', COALESCE((SELECT v.last_category FROM visitors v WHERE v.site_id = e->>'$.sid' AND v.visitor_id = e->>'$.vid'), 'Direct')) ELSE e->>'$.meta' END,
-		 e->>'$.createdAt' FROM incoming`,
+		 e->>'$.createdAt' FROM incoming WHERE e->>'$.t' != 'identify'`,
 		`${incoming} UPDATE visitors AS v SET customer_email_hash = p.customer_email_hash FROM payment_records p
 		 WHERE p.site_id = v.site_id AND p.visitor_id = v.visitor_id AND v.customer_email_hash IS NULL AND p.customer_email_hash IS NOT NULL
 		 AND EXISTS (SELECT 1 FROM incoming WHERE e->>'$.sid' = v.site_id AND e->>'$.vid' = v.visitor_id)`,

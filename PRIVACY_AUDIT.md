@@ -17,6 +17,7 @@ Only three keys are stored, strictly in first-party Web Storage (with graceful f
 | `localStorage` | `gl_vid` | 128-bit random ID (`crypto.getRandomValues`) | Links a visitor's checkout webhook back to their acquisition source |
 | `sessionStorage` | `gl_ses` | 128-bit random ID (`crypto.getRandomValues`) | Groups pageviews within a single tab session |
 | `sessionStorage` | `gl_s` | Resolved source string (e.g. `chatgpt.com (AI)`) | Preserves the entry source during internal navigation so your own domain never overwrites attribution |
+| `sessionStorage` | `gl_u` | Serialized UTM tuple (`[source, medium, campaign, content, term]`) | Preserves paid/email UTMs across same-site page loads without cookies |
 
 ## 3. Client-Side PII Redaction ([`packages/shared/src/privacy.ts`](./packages/shared/src/privacy.ts))
 

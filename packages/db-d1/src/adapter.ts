@@ -70,7 +70,11 @@ export class D1StorageAdapter {
 		const row = await this.d1.prepare(
 			`SELECT ${BUYER_COLS} FROM visitors WHERE site_id = ? AND customer_email_hash = ? AND (? IS NULL OR first_seen_at <= ?) ORDER BY first_seen_at LIMIT 1`,
 		).bind(siteId, emailHash, cutoff, cutoff).first<BuyerRow>();
-		return row ?? undefined;
+		if (row) return row;
+		const stitched = await this.d1.prepare(
+			`SELECT ${BUYER_COLS} FROM visitors WHERE site_id = ? AND visitor_id IN (SELECT visitor_id FROM visitor_identities WHERE site_id = ? AND identity_hash = ?) AND (? IS NULL OR first_seen_at <= ?) ORDER BY first_seen_at LIMIT 1`,
+		).bind(siteId, siteId, emailHash, cutoff, cutoff).first<BuyerRow>();
+		return stitched ?? undefined;
 	}
 
 	queryChannelStats(siteId: string, startTime: number, endTime: number, model: AttributionModel): Promise<ChannelStats[]> {

@@ -3,18 +3,30 @@ import * as v from 'valibot';
 import { DashboardQuerySchema } from '@grosslytics/shared/schemas';
 import { isTimeZone } from '@grosslytics/shared/attribution';
 import { D1StorageAdapter, loadUsdRates, queryDashboard, siteRange } from '@grosslytics/db-d1';
-import { DASH_RANGES, MAX_FUNNEL_STEPS, RETENTION_DAYS, type DashFilter } from '@grosslytics/shared/dashboard';
+import { DASH_DIMENSIONS, DASH_RANGES, MAX_FUNNEL_STEPS, RETENTION_DAYS, type DashCustomRange, type DashFilter, type DashRange } from '@grosslytics/shared/dashboard';
 import { MAX_CUSTOM_DAYS } from '@grosslytics/shared/attribution';
+import { analyticsPath } from '@grosslytics/shared/privacy';
 import type { AttributionModel } from '@grosslytics/shared/types';
 import type { Bindings } from '../env.js';
 import { hashToken, newTokenSecret } from '../auth.js';
+import { WRITE_KEY_PREFIX } from './payments.js';
 import { formatMinorDecimal, isSupportedCurrency, REPORTING_CURRENCIES } from '@grosslytics/shared/money';
-import { FOOTER_SNIPPET, PAYMENT_GATEWAYS } from '@grosslytics/shared/constants';
+import { FOOTER_SNIPPET, WEBHOOK_GATEWAYS } from '@grosslytics/shared/constants';
 import { extractPayment, recordPayment } from './webhooks.js';
 import { footerRequired, verifyFooter } from '../footer.js';
 import { isDnsHostname } from '../domains.js';
-import { encryptSiteSecret, hasSiteSecretsKey } from '../site-secrets.js';
+import { decryptSiteSecret, encryptSiteSecret, hasSiteSecretsKey } from '../site-secrets.js';
 import { saveStripeActivity } from '../stripe-revenue.js';
+import { ALERT_CHANNELS, ALERT_EVENTS, dispatchTestAlert, validateAlertTarget } from '../alerts.js';
+import { AI_PROVIDERS, askProfitAnalyst, validateAiBaseUrl, type AiConfig } from '../ai.js';
+import {
+	buildOAuthStartUrl,
+	INTEGRATION_PROVIDERS,
+	listSiteIntegrations,
+	syncIntegration,
+	upsertIntegrationConfig,
+	type IntegrationProvider,
+} from '../integrations.js';
 
 export const statsRoute = new Hono<{ Bindings: Bindings }>();
 
@@ -115,12 +127,21 @@ function customRange(p: { range: string; from?: string; to?: string }) {
 
 const DashParams = v.object({
 	...rangeFields,
-	model: v.optional(v.picklist(['first', 'last', 'linear']), 'first'),
+	model: v.optional(v.picklist(['first', 'last', 'linear', 'last_non_direct', 'time_decay']), 'first'),
 	mode: v.optional(v.picklist(['gross', 'net', 'profit']), 'net'),
+	funnelId: v.optional(v.pipe(v.string(), v.maxLength(64))),
 	source: v.optional(v.pipe(v.string(), v.maxLength(512))),
 	page: v.optional(v.pipe(v.string(), v.maxLength(2048))),
-	country: v.optional(v.pipe(v.string(), v.maxLength(8))),
-	device: v.optional(v.pipe(v.string(), v.maxLength(16))),
+	country: v.optional(v.pipe(v.string(), v.maxLength(12))),
+	device: v.optional(v.pipe(v.string(), v.maxLength(20))),
+	campaign: v.optional(v.pipe(v.string(), v.maxLength(256))),
+	medium: v.optional(v.pipe(v.string(), v.maxLength(256))),
+	category: v.optional(v.pipe(v.string(), v.maxLength(128))),
+	browser: v.optional(v.pipe(v.string(), v.maxLength(64))),
+	os: v.optional(v.pipe(v.string(), v.maxLength(64))),
+	city: v.optional(v.pipe(v.string(), v.maxLength(128))),
+	gateway: v.optional(v.pipe(v.string(), v.maxLength(32))),
+	plan: v.optional(v.pipe(v.string(), v.maxLength(160))),
 });
 export type DashParamsInput = v.InferInput<typeof DashParams>;
 
@@ -129,10 +150,10 @@ export function parseDashParams(query: Record<string, string>) {
 	const parsed = v.safeParse(DashParams, query);
 	if (!parsed.success) return null;
 	const p = parsed.output;
-	const filters: DashFilter[] = (['source', 'page', 'country', 'device'] as const).flatMap((dim) => (p[dim] ? [{ dim, value: p[dim]! }] : []));
+	const filters: DashFilter[] = DASH_DIMENSIONS.flatMap((dim) => (p[dim] ? [{ dim, value: p[dim]! }] : []));
 	const custom = customRange(p);
 	if (custom === false) return null;
-	return { siteId: p.siteId, range: p.range, custom, model: p.model, mode: p.mode, filters };
+	return { siteId: p.siteId, range: p.range, custom, model: p.model, mode: p.mode, filters, funnelId: p.funnelId };
 }
 
 // GET /api/stats/dashboard - every dashboard panel in one response
@@ -145,7 +166,7 @@ statsRoute.get('/dashboard', async (c) => {
 // GET /api/stats/sites - sites this API serves (on Hosted Cloud, the signed-in account's), with the payment gateways that have a webhook secret
 statsRoute.get('/sites', async (c) => {
 	c.header('Cache-Control', 'private, no-store');
-	const cols = "s.site_id AS id, s.domain, s.name, s.public_share_enabled AS shared, COALESCE(s.timezone, 'UTC') AS timezone, (SELECT group_concat(gateway) FROM site_secrets x WHERE x.site_id = s.site_id) AS payments, COALESCE((SELECT days FROM site_retention r WHERE r.site_id = s.site_id), 0) AS retention, EXISTS (SELECT 1 FROM site_footer f WHERE f.site_id = s.site_id) AS footer";
+	const cols = "s.site_id AS id, s.domain, s.name, s.public_share_enabled AS shared, COALESCE(s.timezone, 'UTC') AS timezone, (SELECT group_concat(gateway) FROM site_secrets x WHERE x.site_id = s.site_id AND x.gateway NOT LIKE '%:%') AS payments, COALESCE((SELECT days FROM site_retention r WHERE r.site_id = s.site_id), 0) AS retention, EXISTS (SELECT 1 FROM site_footer f WHERE f.site_id = s.site_id) AS footer";
 	const { results } = await c.env.DB.prepare(`SELECT ${cols} FROM sites s ORDER BY s.created_at`).all<Record<string, unknown> & { payments: string | null; footer: number; domain: string }>();
 	const gate = footerRequired(c.env);
 	return c.json({ sites: results.map(({ footer, ...r }) => ({ ...r, verifyDomain: false, payments: r.payments ? r.payments.split(',') : [], locked: gate && !footer && r.domain !== 'localhost' })) });
@@ -201,18 +222,39 @@ statsRoute.post('/sites/:id/timezone', async (c) => {
 	return c.json({ ok: true });
 });
 
+const FunnelStepSchema = v.object({
+	label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
+	kind: v.picklist(['visit', 'page', 'goal', 'scroll', 'payment']),
+	match: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
+});
+
 const FunnelBody = v.object({
 	steps: v.pipe(
-		v.array(
-			v.object({
-				label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(60)),
-				kind: v.picklist(['visit', 'page', 'goal', 'payment']),
-				match: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
-			}),
-		),
+		v.array(FunnelStepSchema),
 		v.check((steps) => steps.length === 0 || (steps.length >= 2 && steps.length <= MAX_FUNNEL_STEPS)),
 	),
 });
+
+const NamedFunnelBody = v.object({
+	id: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64))),
+	name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+	isDefault: v.optional(v.boolean(), false),
+	steps: v.pipe(v.array(FunnelStepSchema), v.minLength(2), v.maxLength(MAX_FUNNEL_STEPS)),
+});
+
+function normalizeFunnelSteps(rawSteps: v.InferOutput<typeof FunnelStepSchema>[]) {
+	return rawSteps.map((s) => ({
+		label: s.label,
+		kind: s.kind,
+		...(s.kind === 'page'
+			? { match: s.match ? (s.match.startsWith('/') ? s.match : `/${s.match}`) : '/' }
+			: s.kind === 'scroll'
+				? { match: String(Math.max(1, Math.min(100, Math.round(Number(s.match) || 50)))) }
+				: s.kind === 'goal' && s.match
+					? { match: s.match }
+					: {}),
+	}));
+}
 
 // POST /api/stats/sites/:id/funnel {steps} - save custom sequential funnel steps (empty array resets to default)
 statsRoute.post('/sites/:id/funnel', async (c) => {
@@ -221,16 +263,53 @@ statsRoute.post('/sites/:id/funnel', async (c) => {
 	const id = c.req.param('id');
 	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(id).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
-	const steps = parsed.output.steps.map((s) => ({
-		label: s.label,
-		kind: s.kind,
-		...(s.kind === 'page' ? { match: s.match ? (s.match.startsWith('/') ? s.match : `/${s.match}`) : '/' } : s.kind === 'goal' && s.match ? { match: s.match } : {}),
-	}));
+	const steps = normalizeFunnelSteps(parsed.output.steps);
 	await (steps.length === 0
 		? c.env.DB.prepare('DELETE FROM site_funnels WHERE site_id = ?').bind(id)
 		: c.env.DB.prepare('INSERT INTO site_funnels (site_id, steps_json) VALUES (?, ?) ON CONFLICT (site_id) DO UPDATE SET steps_json = excluded.steps_json').bind(id, JSON.stringify(steps))
 	).run();
 	return c.json({ ok: true, steps });
+});
+
+// GET /api/stats/sites/:id/funnels - list all saved named funnels for a site
+statsRoute.get('/sites/:id/funnels', async (c) => {
+	const siteId = c.req.param('id');
+	const { results } = await c.env.DB.prepare(
+		'SELECT id, name, steps_json AS stepsJson, is_default AS isDefault, created_at AS createdAt FROM site_funnels_v2 WHERE site_id = ? ORDER BY is_default DESC, created_at ASC',
+	).bind(siteId).all<{ id: string; name: string; stepsJson: string; isDefault: number; createdAt: number }>();
+	return c.json({
+		funnels: results.map((r) => ({ id: r.id, name: r.name, isDefault: Boolean(r.isDefault), steps: JSON.parse(r.stepsJson), createdAt: r.createdAt })),
+	});
+});
+
+// POST /api/stats/sites/:id/funnels - create or update a named funnel (up to 12 per site)
+statsRoute.post('/sites/:id/funnels', async (c) => {
+	const parsed = v.safeParse(NamedFunnelBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: `Provide a funnel name and between 2 and ${MAX_FUNNEL_STEPS} steps.` }, 400);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const funnelId = parsed.output.id ?? crypto.randomUUID();
+	const steps = normalizeFunnelSteps(parsed.output.steps);
+	if (!parsed.output.id) {
+		const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM site_funnels_v2 WHERE site_id = ?').bind(siteId).first<{ n: number }>();
+		if ((count?.n ?? 0) >= 12) return c.json({ error: 'Maximum of 12 funnels per site reached.' }, 409);
+	}
+	const batch = [
+		...(parsed.output.isDefault ? [c.env.DB.prepare('UPDATE site_funnels_v2 SET is_default = 0 WHERE site_id = ?').bind(siteId)] : []),
+		c.env.DB.prepare(
+			'INSERT INTO site_funnels_v2 (id, site_id, name, steps_json, is_default) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, steps_json = excluded.steps_json, is_default = excluded.is_default WHERE site_funnels_v2.site_id = excluded.site_id',
+		).bind(funnelId, siteId, parsed.output.name, JSON.stringify(steps), Number(parsed.output.isDefault)),
+	];
+	await c.env.DB.batch(batch);
+	return c.json({ ok: true, id: funnelId, name: parsed.output.name, isDefault: parsed.output.isDefault, steps }, parsed.output.id ? 200 : 201);
+});
+
+// POST /api/stats/sites/:id/funnels/:funnelId/delete
+statsRoute.post('/sites/:id/funnels/:funnelId/delete', async (c) => {
+	const res = await c.env.DB.prepare('DELETE FROM site_funnels_v2 WHERE id = ? AND site_id = ?')
+		.bind(c.req.param('funnelId'), c.req.param('id')).run();
+	return res.meta.changes ? c.json({ ok: true }) : c.json({ error: 'Funnel not found.' }, 404);
 });
 
 // POST /api/stats/sites/:id/retention {days} - delete this site's raw events after that many days (the daily cron does it); 0 keeps them forever
@@ -249,8 +328,8 @@ statsRoute.post('/sites/:id/retention', async (c) => {
 // Write-only: secrets are never returned. Needed on Hosted Cloud, where env secrets can't be per customer.
 statsRoute.post('/sites/:id/secrets', async (c) => {
 	const body = (await c.req.json().catch(() => ({}))) as { gateway?: unknown; secret?: unknown };
-	const gateway = body.gateway as (typeof PAYMENT_GATEWAYS)[number];
-	if (!PAYMENT_GATEWAYS.includes(gateway)) return c.json({ error: 'Unknown payment provider.' }, 400);
+	const gateway = body.gateway as (typeof WEBHOOK_GATEWAYS)[number];
+	if (!WEBHOOK_GATEWAYS.includes(gateway)) return c.json({ error: 'Unknown payment provider.' }, 400);
 	const secret = typeof body.secret === 'string' ? body.secret.trim() : '';
 	if (secret && (secret.length < 8 || secret.length > 512)) return c.json({ error: 'That does not look like a webhook signing secret.' }, 400);
 	const site = c.req.param('id');
@@ -368,6 +447,113 @@ statsRoute.post('/tokens', async (c) => {
 statsRoute.post('/tokens/:id/revoke', async (c) => {
 	await c.env.DB.prepare('DELETE FROM api_tokens WHERE id = ?').bind(c.req.param('id')).run();
 	return c.json({ ok: true });
+});
+
+const WriteKeyBody = v.object({
+	name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+	scope: v.optional(v.picklist(['payments', 'payments,ai_cost']), 'payments,ai_cost'),
+});
+
+// GET /api/stats/sites/:id/write-keys - list write keys for Payments API (never returns secrets)
+statsRoute.get('/sites/:id/write-keys', async (c) => {
+	const siteId = c.req.param('id');
+	const { results } = await c.env.DB.prepare(
+		'SELECT id, name, suffix, scope, created_at AS createdAt, last_used_at AS lastUsedAt FROM site_write_keys WHERE site_id = ? ORDER BY created_at DESC',
+	).bind(siteId).all();
+	return c.json({ keys: results });
+});
+
+// POST /api/stats/sites/:id/write-keys - mint a gl_pk_ ingestion key (shown once)
+statsRoute.post('/sites/:id/write-keys', async (c) => {
+	const parsed = v.safeParse(WriteKeyBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Give the key a name.' }, 400);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT site_id FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const key = WRITE_KEY_PREFIX + newTokenSecret().slice('gl_pat_'.length);
+	const id = crypto.randomUUID();
+	await c.env.DB.prepare(
+		'INSERT INTO site_write_keys (id, site_id, name, key_hash, suffix, scope) VALUES (?, ?, ?, ?, ?, ?)',
+	).bind(id, siteId, parsed.output.name, await hashToken(key), key.slice(-4), parsed.output.scope).run();
+	return c.json({ id, name: parsed.output.name, scope: parsed.output.scope, key }, 201, { 'Cache-Control': 'no-store' });
+});
+
+// POST /api/stats/sites/:id/write-keys/:keyId/revoke
+statsRoute.post('/sites/:id/write-keys/:keyId/revoke', async (c) => {
+	await c.env.DB.prepare('DELETE FROM site_write_keys WHERE id = ? AND site_id = ?')
+		.bind(c.req.param('keyId'), c.req.param('id')).run();
+	return c.json({ ok: true });
+});
+
+const AlertBody = v.object({
+	channel: v.picklist(ALERT_CHANNELS),
+	name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
+	target: v.pipe(v.string(), v.trim(), v.minLength(3), v.maxLength(1024)),
+	events: v.optional(v.pipe(v.array(v.picklist(ALERT_EVENTS)), v.minLength(1)), ['sale', 'digest']),
+	minAmountCents: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)), 0),
+	digestWeekday: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6)), 1),
+});
+
+// GET /api/stats/sites/:id/alerts - configured alert channels (masked destinations only)
+statsRoute.get('/sites/:id/alerts', async (c) => {
+	const siteId = c.req.param('id');
+	const { results } = await c.env.DB.prepare(
+		'SELECT id, channel, name, target_masked AS targetMasked, events_csv AS eventsCsv, min_amount_cents AS minAmountCents, digest_weekday AS digestWeekday, enabled, created_at AS createdAt FROM site_alerts WHERE site_id = ? ORDER BY created_at DESC',
+	).bind(siteId).all();
+	return c.json({ alerts: results });
+});
+
+// POST /api/stats/sites/:id/alerts - create an encrypted Slack/Telegram/Discord/Email/Webhook alert
+statsRoute.post('/sites/:id/alerts', async (c) => {
+	const parsed = v.safeParse(AlertBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Enter a valid alert name, channel and destination.' }, 400);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT site_id FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	if (!hasSiteSecretsKey(c.env.SITE_SECRETS_KEY)) {
+		return c.json({ error: 'The server needs SITE_SECRETS_KEY to store alert credentials.' }, 503);
+	}
+	const checked = validateAlertTarget(parsed.output.channel, parsed.output.target);
+	if (!checked.ok) return c.json({ error: checked.error }, 400);
+
+	const id = crypto.randomUUID();
+	const eventsCsv = [...new Set(parsed.output.events)].join(',');
+	const encrypted = await encryptSiteSecret(c.env, siteId, `alert:${id}`, checked.normalized);
+	await c.env.DB.batch([
+		c.env.DB.prepare(
+			'INSERT INTO site_alerts (id, site_id, channel, name, target_masked, events_csv, min_amount_cents, digest_weekday, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)',
+		).bind(id, siteId, parsed.output.channel, parsed.output.name, checked.masked, eventsCsv, parsed.output.minAmountCents, parsed.output.digestWeekday),
+		c.env.DB.prepare(
+			'INSERT INTO site_secrets (site_id, gateway, secret) VALUES (?, ?, ?) ON CONFLICT (site_id, gateway) DO UPDATE SET secret = excluded.secret',
+		).bind(siteId, `alert:${id}`, encrypted),
+	]);
+	return c.json({ id, channel: parsed.output.channel, name: parsed.output.name, targetMasked: checked.masked, eventsCsv, enabled: 1 }, 201);
+});
+
+// POST /api/stats/sites/:id/alerts/:alertId/toggle {enabled}
+statsRoute.post('/sites/:id/alerts/:alertId/toggle', async (c) => {
+	const body = (await c.req.json().catch(() => null)) as { enabled?: unknown } | null;
+	if (typeof body?.enabled !== 'boolean') return c.json({ error: 'enabled boolean required.' }, 400);
+	const res = await c.env.DB.prepare('UPDATE site_alerts SET enabled = ? WHERE id = ? AND site_id = ?')
+		.bind(Number(body.enabled), c.req.param('alertId'), c.req.param('id')).run();
+	return res.meta.changes ? c.json({ ok: true }) : c.json({ error: 'Alert not found.' }, 404);
+});
+
+// POST /api/stats/sites/:id/alerts/:alertId/delete
+statsRoute.post('/sites/:id/alerts/:alertId/delete', async (c) => {
+	const siteId = c.req.param('id');
+	const alertId = c.req.param('alertId');
+	await c.env.DB.batch([
+		c.env.DB.prepare('DELETE FROM site_alerts WHERE id = ? AND site_id = ?').bind(alertId, siteId),
+		c.env.DB.prepare('DELETE FROM site_secrets WHERE site_id = ? AND gateway = ?').bind(siteId, `alert:${alertId}`),
+	]);
+	return c.json({ ok: true });
+});
+
+// POST /api/stats/sites/:id/alerts/:alertId/test
+statsRoute.post('/sites/:id/alerts/:alertId/test', async (c) => {
+	const result = await dispatchTestAlert(c.env, c.req.param('id'), c.req.param('alertId'));
+	return result.ok ? c.json({ ok: true, status: result.status }) : c.json({ error: result.error || 'Alert delivery failed.', status: result.status }, 502);
 });
 
 const RangeQuery = v.object(rangeFields);
@@ -507,4 +693,333 @@ statsRoute.get('/sites/:id/stripe-audit', async (c) => {
 		];
 	});
 	return c.json({ rows, next: last && results.length > 500 ? `${last.created_at}:${last.payment_id}` : null }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// --- Sprint 3: Ask Grosslytics AI, Anomalies, Live Geo Replay, GSC Keyword Profit ---
+
+const AskBody = v.object({
+	...DashParams.entries,
+	question: v.pipe(v.string(), v.trim(), v.minLength(2), v.maxLength(500)),
+});
+
+// POST /api/stats/ask - Grounded natural-language profit analyst (never executes LLM-written SQL)
+statsRoute.post('/ask', async (c) => {
+	const parsed = v.safeParse(AskBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Provide a siteId and question (2-500 characters).' }, 400);
+	const p = parsed.output;
+	const custom = customRange(p);
+	if (custom === false) return c.json({ error: 'Invalid custom date range.' }, 400);
+	const filters: DashFilter[] = DASH_DIMENSIONS.flatMap((dim) => (p[dim] ? [{ dim, value: p[dim]! }] : []));
+	try {
+		const res = await askProfitAnalyst(c.env, p.siteId, {
+			question: p.question,
+			range: p.range,
+			custom,
+			model: p.model,
+			mode: p.mode,
+			filters,
+		});
+		return c.json(res, 200, { 'Cache-Control': 'private, no-store' });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : 'AI Analyst request failed.' }, 502);
+	}
+});
+
+const AiConfigBody = v.object({
+	provider: v.picklist(['', ...AI_PROVIDERS]),
+	model: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(120))),
+	apiKey: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(512))),
+	baseUrl: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(512))),
+});
+
+// GET /api/stats/sites/:id/ai-config - returns saved AI provider metadata (never apiKey)
+statsRoute.get('/sites/:id/ai-config', async (c) => {
+	const siteId = c.req.param('id');
+	const row = await c.env.DB.prepare("SELECT secret FROM site_secrets WHERE site_id = ? AND gateway = 'ai:config'")
+		.bind(siteId)
+		.first<{ secret: string }>();
+	if (!row) return c.json({ configured: false, workersAiAvailable: Boolean(c.env.AI) }, 200, { 'Cache-Control': 'no-store' });
+	try {
+		const cfg = JSON.parse(await decryptSiteSecret(c.env, siteId, 'ai:config', row.secret)) as Partial<AiConfig>;
+		return c.json({
+			configured: Boolean(cfg.provider),
+			provider: cfg.provider ?? '',
+			model: cfg.model ?? '',
+			baseUrl: cfg.baseUrl ?? '',
+			hasKey: Boolean(cfg.apiKey),
+			workersAiAvailable: Boolean(c.env.AI),
+		}, 200, { 'Cache-Control': 'no-store' });
+	} catch {
+		return c.json({ configured: false, workersAiAvailable: Boolean(c.env.AI) }, 200, { 'Cache-Control': 'no-store' });
+	}
+});
+
+// POST /api/stats/sites/:id/ai-config - store encrypted BYOK provider settings (empty provider clears)
+statsRoute.post('/sites/:id/ai-config', async (c) => {
+	const parsed = v.safeParse(AiConfigBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Pick a valid AI provider and optional model/key.' }, 400);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	if (!parsed.output.provider) {
+		await c.env.DB.prepare("DELETE FROM site_secrets WHERE site_id = ? AND gateway = 'ai:config'").bind(siteId).run();
+		return c.json({ ok: true, configured: false });
+	}
+	if (!hasSiteSecretsKey(c.env.SITE_SECRETS_KEY)) {
+		return c.json({ error: 'The server needs SITE_SECRETS_KEY to store AI credentials.' }, 503);
+	}
+	const baseUrl = validateAiBaseUrl(parsed.output.baseUrl);
+	if (baseUrl === null) return c.json({ error: 'Custom base URL must be a public HTTPS URL.' }, 400);
+
+	// Preserve existing encrypted API key when user updates model or baseUrl without re-pasting key
+	let apiKey = parsed.output.apiKey || '';
+	if (!apiKey && parsed.output.provider !== 'workers-ai') {
+		const prevRow = await c.env.DB.prepare("SELECT secret FROM site_secrets WHERE site_id = ? AND gateway = 'ai:config'")
+			.bind(siteId)
+			.first<{ secret: string }>();
+		if (prevRow) {
+			const prev = JSON.parse(await decryptSiteSecret(c.env, siteId, 'ai:config', prevRow.secret).catch(() => '{}')) as Partial<AiConfig>;
+			if (prev.provider === parsed.output.provider && prev.apiKey) apiKey = prev.apiKey;
+		}
+		if (!apiKey) return c.json({ error: `Paste an API key for ${parsed.output.provider}.` }, 400);
+	}
+
+	const payload: AiConfig = {
+		provider: parsed.output.provider,
+		model: parsed.output.model || '',
+		...(apiKey ? { apiKey } : {}),
+		...(baseUrl ? { baseUrl } : {}),
+	};
+	const encrypted = await encryptSiteSecret(c.env, siteId, 'ai:config', JSON.stringify(payload));
+	await c.env.DB.prepare(
+		"INSERT INTO site_secrets (site_id, gateway, secret) VALUES (?, 'ai:config', ?) ON CONFLICT (site_id, gateway) DO UPDATE SET secret = excluded.secret",
+	).bind(siteId, encrypted).run();
+	return c.json({ ok: true, configured: true, provider: payload.provider, model: payload.model, baseUrl: payload.baseUrl ?? '' });
+});
+
+// GET /api/stats/anomalies - list recent autonomous Profit Guard incidents
+statsRoute.get('/anomalies', async (c) => {
+	const siteId = c.req.query('siteId');
+	if (!siteId) return c.json({ error: 'siteId required' }, 400);
+	const { results } = await c.env.DB.prepare(
+		`SELECT id, metric, direction, severity, window_start AS windowStart, window_end AS windowEnd,
+		 baseline_value AS baselineValue, observed_value AS observedValue, z_score AS zScore,
+		 est_impact_cents AS estImpactCents, diagnosis, status, created_at AS createdAt
+		 FROM anomaly_incidents WHERE site_id = ?
+		 ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, created_at DESC LIMIT 30`,
+	).bind(siteId).all();
+	return c.json({ incidents: results }, 200, { 'Cache-Control': 'private, no-store' });
+});
+
+const AckAnomalyBody = v.object({
+	siteId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+	status: v.optional(v.picklist(['acknowledged', 'resolved']), 'acknowledged'),
+});
+
+// POST /api/stats/anomalies/:id/ack - acknowledge or resolve an anomaly incident
+statsRoute.post('/anomalies/:id/ack', async (c) => {
+	const parsed = v.safeParse(AckAnomalyBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'siteId required.' }, 400);
+	const res = await c.env.DB.prepare('UPDATE anomaly_incidents SET status = ? WHERE id = ? AND site_id = ?')
+		.bind(parsed.output.status, c.req.param('id'), parsed.output.siteId)
+		.run();
+	return res.meta.changes ? c.json({ ok: true, status: parsed.output.status }) : c.json({ error: 'Incident not found.' }, 404);
+});
+
+// GET /api/stats/live-replay - 8-hour quantized geo replay from SiteLiveHub Durable Object
+statsRoute.get('/live-replay', async (c) => {
+	const siteId = c.req.query('siteId');
+	if (!siteId) return c.json({ error: 'siteId required' }, 400);
+	if (!c.env.SITE_LIVE_HUB) return c.json({ buckets: [] });
+	const stub = c.env.SITE_LIVE_HUB.get(c.env.SITE_LIVE_HUB.idFromName(siteId));
+	const res = await stub.fetch('http://do/internal/replay');
+	return c.json(await res.json().catch(() => ({ buckets: [] })), 200, { 'Cache-Control': 'private, no-store' });
+});
+
+const GscImportBody = v.object({
+	rows: v.pipe(
+		v.array(v.object({
+			day: v.pipe(v.string(), v.isoDate()),
+			query: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
+			page: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2048)),
+			clicks: v.pipe(v.number(), v.integer(), v.minValue(0)),
+			impressions: v.pipe(v.number(), v.integer(), v.minValue(0)),
+			position: v.pipe(v.number(), v.minValue(0), v.maxValue(1000)),
+		})),
+		v.minLength(1),
+		v.maxLength(2000),
+	),
+});
+
+// POST /api/stats/sites/:id/gsc/import - bulk upsert Google Search Console daily query rows
+statsRoute.post('/sites/:id/gsc/import', async (c) => {
+	const parsed = v.safeParse(GscImportBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Provide 1 to 2,000 GSC rows with day (YYYY-MM-DD), query, page, clicks, impressions and position.' }, 400);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const normalizeGscPage = (raw: string) => {
+		try {
+			if (/^https?:\/\//i.test(raw)) return analyticsPath(new URL(raw).pathname).slice(0, 300);
+		} catch {}
+		return analyticsPath(raw.startsWith('/') ? raw : `/${raw}`).slice(0, 300);
+	};
+	const stmt = c.env.DB.prepare(
+		'INSERT INTO gsc_daily_queries (site_id, day, query, page, clicks, impressions, position_sum) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (site_id, day, query, page) DO UPDATE SET clicks = excluded.clicks, impressions = excluded.impressions, position_sum = excluded.position_sum',
+	);
+	const rows = parsed.output.rows;
+	for (let i = 0; i < rows.length; i += 200) {
+		await c.env.DB.batch(
+			rows.slice(i, i + 200).map((r) => stmt.bind(siteId, r.day, r.query, normalizeGscPage(r.page), r.clicks, r.impressions, r.position * Math.max(1, r.impressions))),
+		);
+	}
+	return c.json({ ok: true, saved: rows.length });
+});
+
+/** Allocates Organic Search entry-page net revenue proportionally across GSC search queries by click share. */
+export async function querySearchKeywords(
+	db: D1Database,
+	siteId: string,
+	range: DashRange,
+	custom?: DashCustomRange,
+) {
+	const [{ start, end }, organic] = await Promise.all([
+		siteRange(db, siteId, range, undefined, custom),
+		// shortcut: attributes Organic Search entry-page net revenue proportionally by GSC click share; narrow to google.* once prefix filters land.
+		queryDashboard(db, siteId, { range, custom, model: 'first', mode: 'net', filters: [{ dim: 'category', value: 'Organic Search' }] }),
+	]);
+	const { results } = await db.prepare(
+		`SELECT query, page, SUM(clicks) AS clicks, SUM(impressions) AS impressions, SUM(position_sum) AS posSum
+		 FROM gsc_daily_queries
+		 WHERE site_id = ?1 AND day >= date(?2, 'unixepoch') AND day <= date(?3 - 1, 'unixepoch')
+		 GROUP BY query, page ORDER BY clicks DESC LIMIT 500`,
+	).bind(siteId, start, end).all<{ query: string; page: string; clicks: number; impressions: number; posSum: number }>();
+
+	const pageClicks = new Map<string, number>();
+	for (const r of results) pageClicks.set(r.page, (pageClicks.get(r.page) ?? 0) + r.clicks);
+	const pageEntry = new Map(organic.entry.map((e) => [e.label, e]));
+
+	const byQuery = new Map<string, { query: string; topPage: string; topClicks: number; clicks: number; impressions: number; posSum: number; estSales: number; estRevenue: number }>();
+	for (const r of results) {
+		const entry = pageEntry.get(r.page);
+		const denom = pageClicks.get(r.page) ?? 0;
+		const share = denom > 0 ? r.clicks / denom : 0;
+		const row = byQuery.get(r.query) ?? { query: r.query, topPage: r.page, topClicks: -1, clicks: 0, impressions: 0, posSum: 0, estSales: 0, estRevenue: 0 };
+		row.clicks += r.clicks;
+		row.impressions += r.impressions;
+		row.posSum += r.posSum;
+		if (r.clicks > row.topClicks) {
+			row.topClicks = r.clicks;
+			row.topPage = r.page;
+		}
+		if (entry && share > 0) {
+			row.estSales += entry.sales * share;
+			row.estRevenue += entry.revenue * share;
+		}
+		byQuery.set(r.query, row);
+	}
+
+	const keywords = [...byQuery.values()]
+		.map((r) => ({
+			query: r.query,
+			page: r.topPage,
+			clicks: r.clicks,
+			impressions: r.impressions,
+			ctr: r.impressions > 0 ? Math.round((r.clicks / r.impressions) * 1000) / 10 : 0,
+			position: Math.round((r.posSum / (r.impressions || 1)) * 10) / 10,
+			estSales: Math.round(r.estSales * 10) / 10,
+			estRevenue: Math.round(r.estRevenue),
+		}))
+		.sort((a, b) => b.estRevenue - a.estRevenue || b.clicks - a.clicks)
+		.slice(0, 100);
+	return { currency: organic.currency, estimated: true as const, keywords };
+}
+
+// GET /api/stats/search-keywords - GSC keywords paired with estimated Organic Search entry-page net revenue
+statsRoute.get('/search-keywords', async (c) => {
+	const q = v.safeParse(RangeQuery, c.req.query());
+	const custom = q.success ? customRange(q.output) : false;
+	if (!q.success || custom === false) return c.json({ error: 'siteId required; custom range needs from and to (YYYY-MM-DD)' }, 400);
+	return c.json(await querySearchKeywords(c.env.DB, q.output.siteId, q.output.range, custom), 200, { 'Cache-Control': 'private, no-store' });
+});
+
+// --- Sprint 4: External auto-sync & Conversion APIs (GSC, Google Ads, Meta Ads, Meta CAPI, Google CAPI) ---
+
+const IntegrationBody = v.object({
+	disconnect: v.optional(v.boolean()),
+	enabled: v.optional(v.boolean()),
+	accountLabel: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(120))),
+	config: v.optional(v.object({
+		propertyUrl: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(256))),
+		customerId: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(32))),
+		adAccountId: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(40))),
+		pixelId: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(40))),
+		conversionAction: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(200))),
+		sourceLabel: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(120))),
+		accountCurrency: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z]{3}$/))),
+	})),
+	secrets: v.optional(v.object({
+		clientId: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(256))),
+		clientSecret: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(256))),
+		refreshToken: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
+		accessToken: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(1024))),
+		developerToken: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(256))),
+	})),
+});
+
+function parseProvider(raw: string): IntegrationProvider | null {
+	return (INTEGRATION_PROVIDERS as readonly string[]).includes(raw) ? (raw as IntegrationProvider) : null;
+}
+
+// GET /api/stats/sites/:id/integrations - status & non-secret config for all 5 integrations
+statsRoute.get('/sites/:id/integrations', async (c) => {
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	return c.json({ integrations: await listSiteIntegrations(c.env, c.env.DB, siteId) }, 200, { 'Cache-Control': 'private, no-store' });
+});
+
+// POST /api/stats/sites/:id/integrations/:provider - configure, toggle, or disconnect an integration
+statsRoute.post('/sites/:id/integrations/:provider', async (c) => {
+	const provider = parseProvider(c.req.param('provider'));
+	if (!provider) return c.json({ error: 'Unknown integration provider.' }, 404);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const parsed = v.safeParse(IntegrationBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Invalid integration settings.' }, 400);
+	const hasSecrets = parsed.output.secrets && Object.values(parsed.output.secrets).some((x) => typeof x === 'string' && x.trim().length > 0);
+	if (hasSecrets && !hasSiteSecretsKey(c.env.SITE_SECRETS_KEY)) {
+		return c.json({ error: 'The server needs SITE_SECRETS_KEY to store integration credentials.' }, 503);
+	}
+	await upsertIntegrationConfig(c.env, c.env.DB, siteId, provider, parsed.output);
+	return c.json({ ok: true, integrations: await listSiteIntegrations(c.env, c.env.DB, siteId) });
+});
+
+// POST /api/stats/sites/:id/integrations/:provider/oauth-start - returns consent redirect URL with HMAC-signed state
+statsRoute.post('/sites/:id/integrations/:provider/oauth-start', async (c) => {
+	const provider = parseProvider(c.req.param('provider'));
+	if (!provider) return c.json({ error: 'Unknown integration provider.' }, 404);
+	const siteId = c.req.param('id');
+	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
+	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	try {
+		return c.json(await buildOAuthStartUrl(c.env, c.env.DB, new URL(c.req.url).origin, siteId, provider));
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : 'OAuth setup unavailable.' }, 400);
+	}
+});
+
+// POST /api/stats/sites/:id/integrations/:provider/sync - pull latest 1-90 days from GSC, Google Ads, or Meta Ads
+statsRoute.post('/sites/:id/integrations/:provider/sync', async (c) => {
+	const provider = parseProvider(c.req.param('provider'));
+	if (!provider) return c.json({ error: 'Unknown integration provider.' }, 404);
+	const siteId = c.req.param('id');
+	const body = (await c.req.json().catch(() => ({}))) as { days?: unknown };
+	const days = typeof body.days === 'number' && Number.isFinite(body.days) ? Math.max(1, Math.min(90, Math.round(body.days))) : 7;
+	try {
+		return c.json({ ok: true, provider, ...(await syncIntegration(c.env, c.env.DB, siteId, provider, days)) });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : 'Sync failed.' }, 502);
+	}
 });

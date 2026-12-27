@@ -1,12 +1,15 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PRESENCE_TTL_MS } from '@grosslytics/shared/constants';
-import type { LivePresenceUpdate, LiveSaleUpdate, LiveUpdate } from '@grosslytics/shared/types';
+import type { IntentTier, LivePresenceUpdate, LiveSaleUpdate, LiveUpdate } from '@grosslytics/shared/types';
 import type { Bindings } from './env.js';
 import { liveAuthorized, type LiveGrant } from './live-auth.js';
 
 const MAX_VISITORS = 5_000;
 const AUTH_CACHE_MS = 30_000;
 const PRESENCE_BROADCAST_MS = 1_000;
+const REPLAY_BUCKET_MS = 15 * 60_000;
+const REPLAY_MAX_BUCKETS = 32; // 8 hours
+const PRICING_PATH = /\/(pricing|plans|checkout|upgrade|billing|buy|subscribe|demo)/i;
 
 interface VisitorPresence {
 	visitorId: string;
@@ -15,10 +18,33 @@ interface VisitorPresence {
 	country: string;
 	city: string;
 	timestamp: number;
+	lat?: number;
+	lon?: number;
+	pagesViewed?: number;
+	viewedPricing?: boolean;
+	maxScrollPct?: number;
+	readSec?: number;
+	goalCount?: number;
+	intentScore?: number;
+	intentTier?: IntentTier;
+}
+
+type PresencePing = VisitorPresence & { eventType?: 'pageview' | 'leave' | 'goal'; sd?: number; dur?: number };
+
+export function computeVisitorIntent(v: Pick<VisitorPresence, 'viewedPricing' | 'goalCount' | 'readSec' | 'maxScrollPct' | 'pagesViewed'>): { score: number; tier: IntentTier } {
+	const raw =
+		(v.viewedPricing ? 35 : 0) +
+		Math.min(25, (v.goalCount ?? 0) * 20) +
+		Math.min(20, Math.round((v.readSec ?? 0) / 6)) +
+		Math.min(10, Math.round((v.maxScrollPct ?? 0) / 10)) +
+		((v.pagesViewed ?? 1) > 1 ? 10 : 0);
+	const score = Math.max(0, Math.min(100, raw));
+	return { score, tier: score >= 65 ? 'hot' : score >= 35 ? 'warm' : 'cold' };
 }
 
 export class SiteLiveHub extends DurableObject<Bindings> {
 	private visitors = new Map<string, VisitorPresence>();
+	private replay = new Map<number, Map<string, number>>();
 	private authCache = new Map<string, number>();
 	private lastPresenceSentAt = 0;
 	private presenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -32,6 +58,15 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			const overflow = stored.length > MAX_VISITORS ? stored.splice(0, stored.length - MAX_VISITORS) : [];
 			for (const v of stored) this.visitors.set(v.visitorId, v);
 			if (overflow.length) await this.deleteKeys(overflow.map((v) => `v:${v.visitorId}`));
+			const replayEntries = await this.ctx.storage.list<Record<string, number>>({ prefix: 'r:' });
+			const cutoff = Date.now() - REPLAY_MAX_BUCKETS * REPLAY_BUCKET_MS;
+			const oldBuckets: string[] = [];
+			for (const [k, pts] of replayEntries) {
+				const at = Number(k.slice(2));
+				if (!Number.isFinite(at) || at < cutoff) oldBuckets.push(k);
+				else this.replay.set(at, new Map(Object.entries(pts)));
+			}
+			if (oldBuckets.length) await this.deleteKeys(oldBuckets);
 			if (this.visitors.size) await this.armAlarm();
 		});
 	}
@@ -62,9 +97,32 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 
 		// 2. Internal presence ping from POST /api/event
 		if (url.pathname === '/internal/presence' && request.method === 'POST') {
-			const data = (await request.json()) as VisitorPresence;
-			this.visitors.delete(data.visitorId);
-			this.visitors.set(data.visitorId, data);
+			const data = (await request.json()) as PresencePing;
+			const prev = this.visitors.get(data.visitorId);
+			const eventType = data.eventType ?? 'pageview';
+			const page = data.page || prev?.page || '/';
+			const lat = typeof data.lat === 'number' && Number.isFinite(data.lat) ? data.lat : prev?.lat;
+			const lon = typeof data.lon === 'number' && Number.isFinite(data.lon) ? data.lon : prev?.lon;
+			const next: VisitorPresence = {
+				visitorId: data.visitorId,
+				page,
+				source: data.source || prev?.source || 'Direct',
+				country: data.country || prev?.country || 'XX',
+				city: data.city || prev?.city || '',
+				timestamp: data.timestamp,
+				...(lat != null && lon != null ? { lat, lon } : {}),
+				pagesViewed: (prev?.pagesViewed ?? 0) + (eventType === 'pageview' ? 1 : prev ? 0 : 1),
+				viewedPricing: Boolean(prev?.viewedPricing || PRICING_PATH.test(page)),
+				maxScrollPct: Math.max(prev?.maxScrollPct ?? 0, typeof data.sd === 'number' ? Math.min(100, Math.max(0, data.sd)) : 0),
+				readSec: (prev?.readSec ?? 0) + (eventType === 'leave' && typeof data.dur === 'number' ? Math.min(3600, Math.max(0, Math.round(data.dur))) : 0),
+				goalCount: (prev?.goalCount ?? 0) + (eventType === 'goal' ? 1 : 0),
+			};
+			const intent = computeVisitorIntent(next);
+			next.intentScore = intent.score;
+			next.intentTier = intent.tier;
+
+			this.visitors.delete(next.visitorId);
+			this.visitors.set(next.visitorId, next);
 			const evicted: string[] = [];
 			while (this.visitors.size > MAX_VISITORS) {
 				const oldest = this.visitors.keys().next().value;
@@ -72,11 +130,43 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 				this.visitors.delete(oldest);
 				evicted.push(`v:${oldest}`);
 			}
-			await this.ctx.storage.put(`v:${data.visitorId}`, data);
+			await this.ctx.storage.put(`v:${next.visitorId}`, next);
 			if (evicted.length) await this.deleteKeys(evicted);
+
+			// Record 0.5-degree quantized coordinates into rolling 15m replay buckets only when geo is present
+			if (eventType === 'pageview' && lat != null && lon != null) {
+				const bucket = Math.floor(next.timestamp / REPLAY_BUCKET_MS) * REPLAY_BUCKET_MS;
+				let cells = this.replay.get(bucket);
+				if (!cells) {
+					cells = new Map();
+					this.replay.set(bucket, cells);
+				}
+				const key = `${Math.round(lat * 2) / 2},${Math.round(lon * 2) / 2}`;
+				if (cells.has(key) || cells.size < 200) {
+					cells.set(key, (cells.get(key) ?? 0) + 1);
+					await this.ctx.storage.put(`r:${bucket}`, Object.fromEntries(cells));
+				}
+			}
+
 			await this.armAlarm();
 			await this.schedulePresenceBroadcast();
 			return new Response('OK', { status: 200 });
+		}
+
+		// 2b. Internal 8-hour geo replay read
+		if (url.pathname === '/internal/replay' && request.method === 'GET') {
+			const cutoff = Date.now() - REPLAY_MAX_BUCKETS * REPLAY_BUCKET_MS;
+			const buckets = [...this.replay.entries()]
+				.filter(([at]) => at >= cutoff)
+				.sort(([a], [b]) => a - b)
+				.map(([at, cells]) => ({
+					at,
+					points: [...cells.entries()].map(([k, count]) => {
+						const [lat, lon] = k.split(',').map(Number);
+						return { lat: lat!, lon: lon!, count };
+					}),
+				}));
+			return new Response(JSON.stringify({ buckets }), { status: 200, headers: { 'content-type': 'application/json' } });
 		}
 
 		// 3. Internal sale notification from payment webhooks
@@ -99,6 +189,13 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			if (v.timestamp < cutoff) {
 				this.visitors.delete(id);
 				stale.push(`v:${id}`);
+			}
+		}
+		const replayCutoff = now - REPLAY_MAX_BUCKETS * REPLAY_BUCKET_MS;
+		for (const at of this.replay.keys()) {
+			if (at < replayCutoff) {
+				this.replay.delete(at);
+				stale.push(`r:${at}`);
 			}
 		}
 		if (stale.length) await this.deleteKeys(stale);
@@ -128,13 +225,26 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 	}
 
 	private buildPresenceMessage(): LivePresenceUpdate {
+		let hotVisitors = 0;
+		for (const v of this.visitors.values()) if (v.intentTier === 'hot') hotVisitors++;
 		const recent = Array.from(this.visitors.values())
 			.sort((a, b) => b.timestamp - a.timestamp)
-			.slice(0, 20);
+			.slice(0, 20)
+			.map((v) => ({
+				visitorId: v.visitorId,
+				page: v.page,
+				source: v.source,
+				country: v.country,
+				city: v.city,
+				timestamp: v.timestamp,
+				...(v.lat != null && v.lon != null ? { lat: v.lat, lon: v.lon } : {}),
+				...(v.intentScore != null ? { intentScore: v.intentScore, intentTier: v.intentTier } : {}),
+			}));
 
 		return {
 			type: 'presence',
 			onlineVisitors: this.visitors.size,
+			hotVisitors,
 			recentVisitors: recent,
 		};
 	}

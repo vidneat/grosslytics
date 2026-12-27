@@ -25,6 +25,9 @@ test('fees: calculates Stripe and Razorpay accurately', () => {
 	// Non-USD estimated fixed fees convert USD cents into payment currency minor units
 	expect(calculateGatewayFee('stripe', 1500, 'JPY', { JPY: 150 })).toBe(89); // ¥45 ($0.30) + 2.9% of ¥1500 (¥43.5)
 	expect(calculateGatewayFee('stripe', 85000, 'INR', { INR: 85 })).toBe(5015); // ₹25.50 ($0.30) + 2.9% of ₹850 (₹24.65)
+	expect(calculateGatewayFee('lemonsqueezy', 10000)).toBe(550); // 5% + $0.50
+	expect(calculateGatewayFee('creem', 10000)).toBe(430); // 3.9% + $0.40
+	expect(calculateGatewayFee('custom', 10000)).toBe(0);
 
 	// Email masking
 	expect(maskEmail('alex@grosslytics.com')).toBe('a***@grosslytics.com');
@@ -42,6 +45,9 @@ test('attribution: unmasking source categories', () => {
 	expect(classifySourceCategory('chatgpt.com')).toBe('AI Search');
 	expect(classifySourceCategory('perplexity')).toBe('AI Search');
 	expect(classifySourceCategory('gemini.google.com')).toBe('AI Search');
+	for (const ai of ['grok.com', 'x.ai', 'deepseek.com', 'meta.ai', 'poe.com', 'you.com', 'kagi.com', 'phind.com', 'chat.mistral.ai', 'notebooklm.google.com']) {
+		expect(classifySourceCategory(ai)).toBe('AI Search');
+	}
 	expect(classifySourceCategory('chatgpt.com', 'cpc')).toBe('Paid Search');
 	expect(classifySourceCategory('myclaude-blog.com')).toBe('Referral');
 	expect(classifySourceCategory('instagram.com (in-app)')).toBe('Social (Organic)');

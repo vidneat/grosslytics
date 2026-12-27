@@ -2,15 +2,17 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { calculateNetRevenue, maskEmail } from '@grosslytics/shared/fees';
 import { timeToConvertHours } from '@grosslytics/shared/attribution';
-import { PAYMENT_GATEWAYS } from '@grosslytics/shared/constants';
-import { applyPaymentEvent, D1StorageAdapter, loadUsdRates } from '@grosslytics/db-d1';
+import { WEBHOOK_GATEWAYS } from '@grosslytics/shared/constants';
+import { applyPartialRefundEvent, applyPaymentEvent, D1StorageAdapter, loadUsdRates } from '@grosslytics/db-d1';
 import type { PaymentGateway, PaymentRecord } from '@grosslytics/shared/types';
 import type { Bindings } from '../env.js';
 import { paypalSignature, safeEqual, verifyWebhook } from '../verify.js';
 import { clientKey, limited } from '../limits.js';
-import { convertMinor, isSupportedCurrency, reportingCurrency, toMinor } from '@grosslytics/shared/money';
+import { convertMinor, isSupportedCurrency, minorFxRates, reportingCurrency, toMinor } from '@grosslytics/shared/money';
 import { readSiteSecret } from '../site-secrets.js';
 import { saveStripeActivity } from '../stripe-revenue.js';
+import { dispatchRefundAlert, dispatchSaleAlert } from '../alerts.js';
+import { dispatchConversionApis } from '../integrations.js';
 
 export const webhooksRoute = new Hono<{ Bindings: Bindings }>();
 webhooksRoute.use('*', bodyLimit({ maxSize: 512 * 1024 }));
@@ -26,6 +28,8 @@ interface ExtractedPayment {
 	visitorId?: string;
 	planName: string;
 	isRenewal: boolean;
+	/** Provider subscription ID used to detect renewals when the webhook doesn't flag them (e.g. Dodo). */
+	subscriptionId?: string;
 	country?: string;
 	city?: string;
 	/** Sales tax inside grossCents: collected for the government, so it is not revenue */
@@ -214,13 +218,75 @@ const EXTRACTORS: Record<PaymentGateway, Extractor> = {
 			email: o.customer?.email || '',
 			visitorId: vidOf(o.metadata),
 			planName: o.product_cart?.[0]?.name || o.product_cart?.[0]?.product_id || 'Dodo Payment',
-			// shortcut: Dodo doesn't say which subscription payment is a renewal, so every one counts as a new sale; compare against earlier payments of the same subscription_id if renewals matter.
 			isRenewal: false,
+			subscriptionId: typeof o.subscription_id === 'string' && o.subscription_id ? o.subscription_id : undefined,
 			country: o.billing?.country,
 			city: o.billing?.city,
 			taxCents: num(o.tax),
 		};
 	},
+	// Lemon Squeezy: HMAC-SHA256 hex in x-signature; custom_data.visitor_id passed in checkout URL or API
+	lemonsqueezy: (e) => {
+		const ev = e.meta?.event_name;
+		const id = e.data?.id ? String(e.data.id) : '';
+		const a = e.data?.attributes ?? {};
+		if (!id) return null;
+		if (ev === 'order_created') {
+			if (a.status !== 'paid') return null;
+			return {
+				eventId: `ls:order:${id}`,
+				paymentId: `ls_${id}`,
+				grossCents: num(a.total),
+				currency: a.currency || 'usd',
+				email: a.user_email || '',
+				visitorId: vidOf(e.meta?.custom_data),
+				planName: a.first_order_item?.product_name || 'Lemon Squeezy Order',
+				isRenewal: false,
+				taxCents: num(a.tax),
+				createdAt: a.created_at ? Math.floor(Date.parse(a.created_at) / 1000) || undefined : undefined,
+			};
+		}
+		if (ev === 'subscription_payment_success') {
+			if (a.status !== 'paid') return null;
+			return {
+				eventId: `ls:sub_pay:${id}`,
+				paymentId: `ls_inv_${id}`,
+				grossCents: num(a.total),
+				currency: a.currency || 'usd',
+				email: a.user_email || '',
+				visitorId: vidOf(e.meta?.custom_data),
+				planName: a.product_name || 'Subscription',
+				isRenewal: a.billing_reason === 'renewal',
+				subscriptionId: a.subscription_id ? String(a.subscription_id) : undefined,
+				taxCents: num(a.tax),
+				createdAt: a.created_at ? Math.floor(Date.parse(a.created_at) / 1000) || undefined : undefined,
+			};
+		}
+		return null;
+	},
+	// Creem: HMAC-SHA256 hex in creem-signature; metadata.visitor_id passed at checkout
+	creem: (e) => {
+		const ev = e.eventType || e.type;
+		const o = e.object ?? e.data ?? {};
+		const order = o.order ?? o;
+		const rawId = order.id || o.id;
+		if (!rawId || (ev !== 'checkout.completed' && ev !== 'subscription.paid')) return null;
+		const subId = typeof o.subscription === 'string' ? o.subscription : o.subscription?.id || o.subscription_id;
+		return {
+			eventId: `creem:${ev}:${rawId}`,
+			paymentId: `creem_${rawId}`,
+			grossCents: num(order.amount ?? o.amount),
+			currency: order.currency || o.currency || 'usd',
+			email: o.customer?.email || '',
+			visitorId: vidOf(o.metadata),
+			planName: o.product?.name || 'Creem Payment',
+			isRenewal: ev === 'subscription.paid' && o.billing_reason === 'subscription_cycle',
+			subscriptionId: typeof subId === 'string' && subId ? subId : undefined,
+			country: o.customer?.country,
+			taxCents: num(order.tax_amount ?? o.tax_amount),
+		};
+	},
+	custom: () => null,
 };
 
 export const extractPayment = (gateway: PaymentGateway, event: any, headers: Headers): ExtractedPayment | null => {
@@ -251,6 +317,20 @@ export async function recordPayment(
 	const firstTouchSource = buyer?.firstSource ?? 'Unattributed';
 	const lastTouchSource = buyer?.lastSource ?? 'Unattributed';
 
+	let isRenewal = p.isRenewal;
+	if (!isRenewal && p.subscriptionId) {
+		const seen = await env.DB.prepare(
+			'SELECT first_payment_id FROM gateway_subscriptions WHERE site_id = ? AND gateway = ? AND subscription_id = ?',
+		).bind(siteId, gateway, p.subscriptionId).first<{ first_payment_id: string }>();
+		if (seen) {
+			isRenewal = seen.first_payment_id !== p.paymentId;
+		} else {
+			await env.DB.prepare(
+				'INSERT INTO gateway_subscriptions (site_id, gateway, subscription_id, first_payment_id, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+			).bind(siteId, gateway, p.subscriptionId, p.paymentId, at).run();
+		}
+	}
+
 	const record: PaymentRecord = {
 		paymentId: p.paymentId,
 		siteId,
@@ -264,7 +344,7 @@ export async function recordPayment(
 		netAmountCents: netCents,
 		currency: p.currency.toLowerCase(),
 		status: 'succeeded',
-		isRenewal: p.isRenewal,
+		isRenewal,
 		firstTouchSource,
 		lastTouchSource,
 		country: p.country || buyer?.country || 'XX',
@@ -275,37 +355,71 @@ export async function recordPayment(
 		createdAt: p.createdAt,
 	};
 
+	const siteInfo = await adapter.getSite(siteId);
+	const targetCurrency = reportingCurrency(siteCurrency ?? siteInfo?.currency ?? 'USD');
+	const fxRatesForLock = p.currency.toUpperCase() === targetCurrency ? undefined : (rates ?? await loadUsdRates(env.DB));
+	const minorRate = minorFxRates(targetCurrency, fxRatesForLock)[p.currency.toUpperCase()] ?? 1;
+
 	const result = await applyPaymentEvent(env.DB, {
 		id: p.eventId, siteId, gateway, references: p.references ?? [p.paymentId], payment: record,
 		audit: { chargedCents: p.grossCents, feeReported: p.feeCents !== undefined },
+		fxSnapshot: { reportingCurrency: targetCurrency, minorRate },
 	});
 	if (!result.processed) return 'duplicate';
 
-	if (broadcast && result.inserted && !result.refunded && env.SITE_LIVE_HUB) {
-		const target = reportingCurrency(siteCurrency ?? (await adapter.getSite(siteId))?.currency ?? 'USD');
-		const liveRates = record.currency.toUpperCase() === target ? undefined : (rates ?? await loadUsdRates(env.DB));
-		const liveGross = convertMinor(grossCents, record.currency, target, liveRates);
-		const liveNet = convertMinor(netCents, record.currency, target, liveRates);
-		const stub = env.SITE_LIVE_HUB.get(env.SITE_LIVE_HUB.idFromName(siteId));
-		await stub
-			.fetch('http://do/internal/sale', {
-				method: 'POST',
-				body: JSON.stringify({
-					type: 'sale',
-					gateway,
-					grossAmountCents: liveGross,
-					netAmountCents: liveNet,
-					currency: target.toLowerCase(),
-					customerEmailMasked: record.customerEmailMasked || 'customer@***',
-					planName: p.planName,
-					firstTouchSource,
-					lastTouchSource,
-					country: record.country,
-					isRenewal: p.isRenewal,
-					timestamp: Date.now(),
-				}),
-			})
-			.catch(() => {}); // live broadcast is best-effort
+	if (broadcast && result.inserted && !result.refunded) {
+		const liveGross = convertMinor(grossCents, record.currency, targetCurrency, fxRatesForLock);
+		const liveNet = convertMinor(netCents, record.currency, targetCurrency, fxRatesForLock);
+		const liveFee = Math.max(0, liveGross - liveNet);
+		if (env.SITE_LIVE_HUB) {
+			const stub = env.SITE_LIVE_HUB.get(env.SITE_LIVE_HUB.idFromName(siteId));
+			await stub
+				.fetch('http://do/internal/sale', {
+					method: 'POST',
+					body: JSON.stringify({
+						type: 'sale',
+						gateway,
+						grossAmountCents: liveGross,
+						netAmountCents: liveNet,
+						currency: targetCurrency.toLowerCase(),
+						customerEmailMasked: record.customerEmailMasked || 'customer@***',
+						planName: p.planName,
+						firstTouchSource,
+						lastTouchSource,
+						country: record.country,
+						isRenewal,
+						timestamp: Date.now(),
+					}),
+				})
+				.catch(() => {}); // live broadcast is best-effort
+		}
+		await dispatchSaleAlert(env, siteId, {
+			kind: 'sale',
+			paymentId: p.paymentId,
+			domain: siteInfo?.domain || siteId,
+			gateway,
+			grossCents: liveGross,
+			feeCents: liveFee,
+			netCents: liveNet,
+			currency: targetCurrency.toLowerCase(),
+			planName: p.planName,
+			firstTouch: firstTouchSource,
+			lastTouch: lastTouchSource,
+			country: record.country,
+			isRenewal,
+			hoursToConvert: record.timeToConvertHours,
+			customerEmailMasked: record.customerEmailMasked,
+		}).catch(() => {});
+		if (!isRenewal) {
+			await dispatchConversionApis(env, env.DB, siteId, {
+				paymentId: p.paymentId,
+				visitorId: record.visitorId,
+				emailHash: record.customerEmailHash,
+				grossCents: liveGross,
+				currency: targetCurrency,
+				createdAt: at,
+			}).catch(() => {});
+		}
 	}
 	return result.inserted ? 'recorded' : 'updated';
 }
@@ -318,7 +432,7 @@ async function hashEmail(email: string): Promise<string> {
 // POST /api/webhooks/:gateway?siteId=...
 webhooksRoute.post('/:gateway', async (c) => {
 	const gateway = c.req.param('gateway') as PaymentGateway;
-	if (!PAYMENT_GATEWAYS.includes(gateway)) return c.text('Unknown gateway', 404);
+	if (!(WEBHOOK_GATEWAYS as readonly string[]).includes(gateway)) return c.text('Unknown gateway', 404);
 
 	const siteId = c.req.query('siteId');
 	if (!siteId) return c.text('siteId required', 400);
@@ -369,28 +483,172 @@ webhooksRoute.post('/:gateway', async (c) => {
 	// Gumroad sends the sale again with refunded=true
 	if (gateway === 'gumroad' && event.refunded === 'true' && event.sale_id) {
 		const result = await applyPaymentEvent(c.env.DB, { id: `gumroad:refund:${event.sale_id}`, siteId, gateway, references: [`gum_${event.sale_id}`], refundedAt: Math.floor(Date.now() / 1000) });
+		if (result.processed) await dispatchRefundAlert(c.env, siteId, gateway, `gum_${event.sale_id}`).catch(() => {});
 		return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
 	}
 
 	// An adjustment may be approved immediately on creation or after a later review.
-	// Only a full approved refund can use the existing whole-payment refund ledger.
+	// Full refunds use the whole-payment ledger; partial refunds with an explicit positive amount use payment_partial_refunds.
 	if (gateway === 'paddle' && (event.event_type === 'adjustment.created' || event.event_type === 'adjustment.updated')) {
 		const adjustment = event.data ?? {};
-		if (adjustment.action !== 'refund' || adjustment.status !== 'approved' || adjustment.type !== 'full') return c.json({ received: true, ignored: true });
+		if (adjustment.action !== 'refund' || adjustment.status !== 'approved') return c.json({ received: true, ignored: true });
 		if (!event.event_id || !adjustment.id || !adjustment.transaction_id) return c.text('Missing event or payment reference', 400);
+		const refundedAt = Math.floor(Date.parse(event.occurred_at) / 1000) || Math.floor(Date.now() / 1000);
+		if (adjustment.type === 'partial') {
+			const partialAmount = Math.abs(num(adjustment.totals?.total ?? adjustment.payout_totals?.total));
+			if (partialAmount <= 0) return c.json({ received: true, ignored: true });
+			const result = await applyPartialRefundEvent(c.env.DB, {
+				id: event.event_id,
+				siteId,
+				gateway,
+				refundId: `paddle_adj_${adjustment.id}`,
+				references: [adjustment.transaction_id],
+				amountCents: partialAmount,
+				refundedAt,
+			});
+			if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, adjustment.transaction_id).catch(() => {});
+			return c.json(result.processed ? { received: true, refunded: true, partial: true } : { received: true, deduplicated: true });
+		}
+		if (adjustment.type !== 'full') return c.json({ received: true, ignored: true });
 		const result = await applyPaymentEvent(c.env.DB, {
-			id: event.event_id, siteId, gateway, references: [adjustment.transaction_id],
-			refundedAt: Math.floor(Date.parse(event.occurred_at) / 1000) || Math.floor(Date.now() / 1000),
+			id: event.event_id, siteId, gateway, references: [adjustment.transaction_id], refundedAt,
 		});
+		if (result.processed) await dispatchRefundAlert(c.env, siteId, gateway, adjustment.transaction_id).catch(() => {});
 		return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
 	}
 
-	// Dodo sends full refunds through the whole-payment refund ledger.
+	// Dodo sends full refunds through the whole-payment ledger, and partial refunds with an explicit positive amount through payment_partial_refunds.
 	if (gateway === 'dodo' && event.type === 'refund.succeeded') {
 		const r = event.data ?? {};
-		if (r.is_partial !== false || !r.payment_id) return c.json({ received: true, ignored: true });
-		const result = await applyPaymentEvent(c.env.DB, { id: `dodo:refund:${r.refund_id || r.payment_id}`, siteId, gateway, references: [`dodo_${r.payment_id}`], refundedAt: Math.floor(Date.parse(event.timestamp) / 1000) || Math.floor(Date.now() / 1000) });
+		if (!r.payment_id) return c.json({ received: true, ignored: true });
+		const refundedAt = Math.floor(Date.parse(event.timestamp) / 1000) || Math.floor(Date.now() / 1000);
+		if (r.is_partial === true) {
+			const partialAmount = num(r.amount);
+			if (partialAmount <= 0) return c.json({ received: true, ignored: true });
+			const result = await applyPartialRefundEvent(c.env.DB, {
+				id: `dodo:partial:${r.refund_id || r.payment_id}:${partialAmount}`,
+				siteId,
+				gateway,
+				refundId: `dodo_pr_${r.refund_id || `${r.payment_id}_${partialAmount}`}`,
+				references: [`dodo_${r.payment_id}`],
+				amountCents: partialAmount,
+				refundedAt,
+			});
+			if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, `dodo_${r.payment_id}`).catch(() => {});
+			return c.json(result.processed ? { received: true, refunded: true, partial: true } : { received: true, deduplicated: true });
+		}
+		if (r.is_partial !== false) return c.json({ received: true, ignored: true });
+		const result = await applyPaymentEvent(c.env.DB, { id: `dodo:refund:${r.refund_id || r.payment_id}`, siteId, gateway, references: [`dodo_${r.payment_id}`], refundedAt });
+		if (result.processed) await dispatchRefundAlert(c.env, siteId, gateway, `dodo_${r.payment_id}`).catch(() => {});
 		return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
+	}
+
+	// Lemon Squeezy full & partial refunds
+	if (gateway === 'lemonsqueezy' && (event.meta?.event_name === 'order_refunded' || event.meta?.event_name === 'subscription_payment_refunded')) {
+		const id = event.data?.id ? String(event.data.id) : '';
+		const a = event.data?.attributes ?? {};
+		const prefix = event.meta.event_name === 'subscription_payment_refunded' ? 'ls_inv_' : 'ls_';
+		const refundedAt = a.refunded_at ? Math.floor(Date.parse(a.refunded_at) / 1000) || Math.floor(Date.now() / 1000) : Math.floor(Date.now() / 1000);
+		const full = a.refunded === true || (num(a.total) > 0 && num(a.refunded_amount) >= num(a.total));
+		if (!id) return c.json({ received: true, ignored: true });
+		if (!full) {
+			const partialAmount = num(a.refunded_amount);
+			if (partialAmount <= 0) return c.json({ received: true, ignored: true });
+			const result = await applyPartialRefundEvent(c.env.DB, {
+				id: `ls:partial:${event.meta.event_name}:${id}:${partialAmount}`,
+				siteId,
+				gateway,
+				refundId: `ls_pr_${id}_${partialAmount}`,
+				references: [`${prefix}${id}`],
+				amountCents: partialAmount,
+				refundedAt,
+			});
+			if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, `${prefix}${id}`).catch(() => {});
+			return c.json(result.processed ? { received: true, refunded: true, partial: true } : { received: true, deduplicated: true });
+		}
+		const result = await applyPaymentEvent(c.env.DB, {
+			id: `ls:refund:${event.meta.event_name}:${id}`,
+			siteId,
+			gateway,
+			references: [`${prefix}${id}`],
+			refundedAt,
+		});
+		if (result.processed) await dispatchRefundAlert(c.env, siteId, gateway, `${prefix}${id}`).catch(() => {});
+		return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
+	}
+
+	// Creem full & partial refunds
+	if (gateway === 'creem' && (event.eventType === 'refund.created' || event.type === 'refund.created')) {
+		const o = event.object ?? event.data ?? {};
+		const refId = o.order?.id || o.checkout?.id || o.payment_id;
+		const full = o.refund_amount == null || num(o.order?.amount) === 0 || num(o.refund_amount) >= num(o.order?.amount);
+		if (!refId) return c.json({ received: true, ignored: true });
+		const refundedAt = Math.floor(Date.now() / 1000);
+		if (!full) {
+			const partialAmount = num(o.refund_amount);
+			if (partialAmount <= 0) return c.json({ received: true, ignored: true });
+			const result = await applyPartialRefundEvent(c.env.DB, {
+				id: `creem:partial:${o.id || refId}:${partialAmount}`,
+				siteId,
+				gateway,
+				refundId: `creem_pr_${o.id || `${refId}_${partialAmount}`}`,
+				references: [`creem_${refId}`],
+				amountCents: partialAmount,
+				refundedAt,
+			});
+			if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, `creem_${refId}`).catch(() => {});
+			return c.json(result.processed ? { received: true, refunded: true, partial: true } : { received: true, deduplicated: true });
+		}
+		const result = await applyPaymentEvent(c.env.DB, {
+			id: `creem:refund:${o.id || refId}`,
+			siteId,
+			gateway,
+			references: [`creem_${refId}`],
+			refundedAt,
+		});
+		if (result.processed) await dispatchRefundAlert(c.env, siteId, gateway, `creem_${refId}`).catch(() => {});
+		return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
+	}
+
+	// PayPal partial & full refunds (PAYMENT.CAPTURE.REFUNDED)
+	if (gateway === 'paypal' && event.event_type === 'PAYMENT.CAPTURE.REFUNDED') {
+		const o = event.resource ?? {};
+		const upHref = Array.isArray(o.links) ? o.links.find((l: any) => l?.rel === 'up' && typeof l?.href === 'string')?.href : undefined;
+		const captureId = upHref?.split('/').filter(Boolean).pop() || o.supplementary_data?.related_ids?.order_id || o.custom_id;
+		const currency = o.amount?.currency_code || 'usd';
+		const refundMinor = toMinor(o.amount?.value, currency);
+		if (!captureId || refundMinor <= 0) return c.json({ received: true, ignored: true });
+		const refundedAt = o.create_time ? Math.floor(Date.parse(o.create_time) / 1000) || Math.floor(Date.now() / 1000) : Math.floor(Date.now() / 1000);
+		const result = await applyPartialRefundEvent(c.env.DB, {
+			id: event.id || `pp:refund:${o.id || captureId}`,
+			siteId,
+			gateway,
+			refundId: `pp_rf_${o.id || `${captureId}_${refundMinor}`}`,
+			references: [`pp_${captureId}`, captureId],
+			amountCents: refundMinor,
+			refundedAt,
+		});
+		if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, `pp_${captureId}`).catch(() => {});
+		return c.json(result.processed ? { received: true, refunded: true, partial: !result.fullyRefunded } : { received: true, deduplicated: true });
+	}
+
+	// Razorpay partial & full refunds (refund.processed)
+	if (gateway === 'razorpay' && event.event === 'refund.processed') {
+		const r = event.payload?.refund?.entity;
+		const amount = num(r?.amount);
+		if (!r?.payment_id || !r?.id || amount <= 0) return c.json({ received: true, ignored: true });
+		const refundedAt = Number.isSafeInteger(r.created_at) ? r.created_at : Math.floor(Date.now() / 1000);
+		const result = await applyPartialRefundEvent(c.env.DB, {
+			id: c.req.header('x-razorpay-event-id') || `rzp:refund:${r.id}`,
+			siteId,
+			gateway,
+			refundId: `rzp_rf_${r.id}`,
+			references: [r.payment_id],
+			amountCents: amount,
+			refundedAt,
+		});
+		if (result.processed && result.matched) await dispatchRefundAlert(c.env, siteId, gateway, r.payment_id).catch(() => {});
+		return c.json(result.processed ? { received: true, refunded: true, partial: !result.fullyRefunded } : { received: true, deduplicated: true });
 	}
 
 	// Modern Stripe invoices expose the PaymentIntent through invoice_payment.paid.

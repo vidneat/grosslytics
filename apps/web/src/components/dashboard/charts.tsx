@@ -393,7 +393,8 @@ export function Heatmap({ grid, refunds, total, timeZone = 'UTC' }: { grid: numb
 	);
 }
 
-export function Milestones({ steps }: { steps: Array<{ label: string; count: number }> }) {
+export function Milestones({ steps }: { steps: Array<{ label: string; count: number; revenue?: number }> }) {
+	const money = useMoney();
 	const max = Math.max(1, ...steps.map((step) => step.count));
 	return (
 		<ol className="tnum space-y-3 px-3">
@@ -407,6 +408,9 @@ export function Milestones({ steps }: { steps: Array<{ label: string; count: num
 							<span className={`font-semibold ${idx === steps.length - 1 ? 'text-accent' : 'text-ink'}`}>
 								{num(s.count)}
 								{rate !== null && <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-3">{rate}%</span>}
+								{s.revenue !== undefined && s.revenue > 0 && (
+									<span className="ml-1.5 font-mono text-[11px] font-normal text-accent">{money(s.revenue)}</span>
+								)}
 							</span>
 						</div>
 						<div className="h-2 overflow-hidden rounded-[4px] bg-band">
@@ -423,17 +427,18 @@ export function Milestones({ steps }: { steps: Array<{ label: string; count: num
 }
 
 /** Editorial Gross → Net financial waterfall ledger. */
-export function ProfitBridge({ gross, fee, ad }: { gross: number; fee: number; ad: number }) {
+export function ProfitBridge({ gross, fee, ad, aiCogs = 0 }: { gross: number; fee: number; ad: number; aiCogs?: number }) {
 	const money = useMoney();
-	const profit = gross - fee - ad;
+	const profit = gross - fee - ad - aiCogs;
 	const keepPct = keepRatePct(gross, profit);
 	const steps = [
 		{ label: 'Gross revenue', from: 0, to: gross, tone: 'bg-gross-bar', value: money(gross, 2), divider: false, bold: false },
 		{ label: 'Payment fees', from: gross - fee, to: gross, tone: 'bg-fee', value: money(-fee, 2), divider: false, bold: false },
-		{ label: 'Ad spend', from: profit, to: gross - fee, tone: 'bg-fee/65', value: money(-ad, 2), divider: false, bold: false },
+		{ label: 'Ad spend', from: gross - fee - ad, to: gross - fee, tone: 'bg-fee/65', value: money(-ad, 2), divider: false, bold: false },
+		...(aiCogs > 0 ? [{ label: 'AI COGS', from: profit, to: gross - fee - ad, tone: 'bg-fee/45', value: money(-aiCogs, 2), divider: false, bold: false }] : []),
 		{ label: 'Kept net', from: 0, to: profit, tone: 'bg-net', value: money(profit, 2), divider: true, bold: true },
 	];
-	const min = Math.min(0, profit, gross - fee);
+	const min = Math.min(0, profit, gross - fee, gross - fee - ad);
 	const scale = Math.max(1, gross - min, gross - fee - min);
 	return (
 		<div className="tnum px-3">
