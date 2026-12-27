@@ -6,6 +6,7 @@ import { decryptSiteSecret, encryptSiteSecret, hasSiteSecretsKey, type SiteSecre
 
 export const INTEGRATION_PROVIDERS = ['gsc', 'google_ads', 'meta_ads', 'meta_capi', 'google_capi'] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+export const OAUTH_NONCE_COOKIE = 'gl_oauth_nonce';
 
 const SECRET_SCOPE: Record<IntegrationProvider, SiteSecretScope> = {
 	gsc: 'gsc:token',
@@ -72,6 +73,8 @@ function safeHexEqual(a: string, b: string): boolean {
 	return diff === 0;
 }
 
+export const safeNonceEqual = safeHexEqual;
+
 async function stateHmac(secretKey: string, payloadB64: string): Promise<string> {
 	const root = Uint8Array.from(secretKey.match(/../g)!, (b) => Number.parseInt(b, 16));
 	const key = await crypto.subtle.importKey('raw', root, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -81,25 +84,26 @@ async function stateHmac(secretKey: string, payloadB64: string): Promise<string>
 
 export async function signOAuthState(
 	env: Bindings,
-	data: { siteId: string; provider: IntegrationProvider; exp?: number },
-): Promise<string> {
+	data: { siteId: string; provider: IntegrationProvider; exp?: number; nonce?: string },
+): Promise<{ state: string; nonce: string }> {
 	if (!hasSiteSecretsKey(env.SITE_SECRETS_KEY)) throw new Error('SITE_SECRETS_KEY is required to sign OAuth state.');
+	const nonce = data.nonce || toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
 	const payload = {
 		siteId: data.siteId,
 		provider: data.provider,
 		exp: data.exp ?? Math.floor(Date.now() / 1000) + 600,
-		nonce: toBase64Url(crypto.getRandomValues(new Uint8Array(12))),
+		nonce,
 	};
 	const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
 	const sig = await stateHmac(env.SITE_SECRETS_KEY!, payloadB64);
-	return `${payloadB64}.${sig}`;
+	return { state: `${payloadB64}.${sig}`, nonce };
 }
 
 export async function verifyOAuthState(
 	env: Bindings,
 	token: string,
 	now = Math.floor(Date.now() / 1000),
-): Promise<{ siteId: string; provider: IntegrationProvider } | null> {
+): Promise<{ siteId: string; provider: IntegrationProvider; nonce: string } | null> {
 	if (!hasSiteSecretsKey(env.SITE_SECRETS_KEY)) return null;
 	const dot = token.indexOf('.');
 	if (dot <= 0) return null;
@@ -109,13 +113,19 @@ export async function verifyOAuthState(
 	const expected = await stateHmac(env.SITE_SECRETS_KEY!, payloadB64);
 	if (!safeHexEqual(sig, expected)) return null;
 	try {
-		const parsed = JSON.parse(dec.decode(fromBase64Url(payloadB64))) as { siteId?: unknown; provider?: unknown; exp?: unknown };
+		const parsed = JSON.parse(dec.decode(fromBase64Url(payloadB64))) as {
+			siteId?: unknown;
+			provider?: unknown;
+			exp?: unknown;
+			nonce?: unknown;
+		};
 		if (
 			typeof parsed.siteId !== 'string' || !parsed.siteId
 			|| typeof parsed.provider !== 'string' || !(INTEGRATION_PROVIDERS as readonly string[]).includes(parsed.provider)
 			|| typeof parsed.exp !== 'number' || parsed.exp < now
+			|| typeof parsed.nonce !== 'string' || parsed.nonce.length < 16
 		) return null;
-		return { siteId: parsed.siteId, provider: parsed.provider as IntegrationProvider };
+		return { siteId: parsed.siteId, provider: parsed.provider as IntegrationProvider, nonce: parsed.nonce };
 	} catch {
 		return null;
 	}
@@ -279,7 +289,7 @@ export async function buildOAuthStartUrl(
 	origin: string,
 	siteId: string,
 	provider: IntegrationProvider,
-): Promise<{ url: string }> {
+): Promise<{ url: string; nonce: string }> {
 	const scope = OAUTH_SCOPES[provider];
 	if (!scope) throw new Error(`${provider} does not support OAuth redirect setup.`);
 	const secrets = await readIntegrationSecret(env, db, siteId, provider);
@@ -288,7 +298,7 @@ export async function buildOAuthStartUrl(
 		throw new Error(`OAuth app credentials are not configured for ${provider}. Save a client ID/secret or paste a token directly.`);
 	}
 	const redirectUri = `${origin.replace(/\/$/, '')}/api/integrations/oauth/callback/${provider}`;
-	const state = await signOAuthState(env, { siteId, provider });
+	const { state, nonce } = await signOAuthState(env, { siteId, provider });
 
 	if (provider === 'meta_ads') {
 		const url = new URL('https://www.facebook.com/v21.0/dialog/oauth');
@@ -297,7 +307,7 @@ export async function buildOAuthStartUrl(
 		url.searchParams.set('state', state);
 		url.searchParams.set('scope', scope);
 		url.searchParams.set('response_type', 'code');
-		return { url: url.href };
+		return { url: url.href, nonce };
 	}
 
 	const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -308,7 +318,7 @@ export async function buildOAuthStartUrl(
 	url.searchParams.set('access_type', 'offline');
 	url.searchParams.set('prompt', 'consent');
 	url.searchParams.set('state', state);
-	return { url: url.href };
+	return { url: url.href, nonce };
 }
 
 export async function completeOAuthCallback(

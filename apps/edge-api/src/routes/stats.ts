@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { setCookie } from 'hono/cookie';
 import * as v from 'valibot';
 import { DashboardQuerySchema } from '@grosslytics/shared/schemas';
 import { isTimeZone } from '@grosslytics/shared/attribution';
@@ -23,6 +24,7 @@ import {
 	buildOAuthStartUrl,
 	INTEGRATION_PROVIDERS,
 	listSiteIntegrations,
+	OAUTH_NONCE_COOKIE,
 	syncIntegration,
 	upsertIntegrationConfig,
 	type IntegrationProvider,
@@ -996,7 +998,7 @@ statsRoute.post('/sites/:id/integrations/:provider', async (c) => {
 	return c.json({ ok: true, integrations: await listSiteIntegrations(c.env, c.env.DB, siteId) });
 });
 
-// POST /api/stats/sites/:id/integrations/:provider/oauth-start - returns consent redirect URL with HMAC-signed state
+// POST /api/stats/sites/:id/integrations/:provider/oauth-start - returns consent redirect URL with HMAC-signed state + bound SameSite=Lax nonce cookie
 statsRoute.post('/sites/:id/integrations/:provider/oauth-start', async (c) => {
 	const provider = parseProvider(c.req.param('provider'));
 	if (!provider) return c.json({ error: 'Unknown integration provider.' }, 404);
@@ -1004,7 +1006,15 @@ statsRoute.post('/sites/:id/integrations/:provider/oauth-start', async (c) => {
 	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
 	try {
-		return c.json(await buildOAuthStartUrl(c.env, c.env.DB, new URL(c.req.url).origin, siteId, provider));
+		const { url, nonce } = await buildOAuthStartUrl(c.env, c.env.DB, new URL(c.req.url).origin, siteId, provider);
+		setCookie(c, OAUTH_NONCE_COOKIE, nonce, {
+			path: '/api/integrations/oauth/callback',
+			httpOnly: true,
+			sameSite: 'Lax',
+			secure: new URL(c.req.url).protocol === 'https:',
+			maxAge: 600,
+		});
+		return c.json({ url });
 	} catch (err) {
 		return c.json({ error: err instanceof Error ? err.message : 'OAuth setup unavailable.' }, 400);
 	}
