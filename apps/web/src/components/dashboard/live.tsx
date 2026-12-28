@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { CreditCard, CircleDollarSign, Eye, LogOut, MousePointerClick, X } from 'lucide-react';
+import { CreditCard, CircleDollarSign, Eye, LogOut, MousePointerClick, Pause, Play, X } from 'lucide-react';
 import type { DashSale } from '@grosslytics/shared/dashboard';
 import { sourceIcon } from '@grosslytics/shared/dashboard';
 import { formatNativeMoney } from '@grosslytics/shared/money';
 import { apiFetch, type Connection, type LiveEntry } from './api';
 import { flag, LIVE_POOL, type JourneyStep } from './demo';
 import { SourceIcon, useMoney } from './ui';
+import { projectGeo, WORLD_LAND_PATH, WORLD_MAP_VIEWBOX } from './world-map-data';
 
 const ago = (s: number) => (s < 5 ? 'now' : s < 60 ? `${Math.floor(s)}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`);
 const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', lemonsqueezy: 'Lemon Squeezy', creem: 'Creem', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat', custom: 'Payments API' };
@@ -36,37 +37,129 @@ function useDemoFeed(enabled: boolean): LiveEntry[] {
 }
 
 type ReplayBucket = { at: number; points: Array<{ lat: number; lon: number; count: number }> };
+type MapPoint = { lat: number; lon: number; hot?: boolean; count?: number; place?: string };
 
-/** Compact zero-dep equirectangular world silhouette + live/replay dots. */
-function LiveGeoMap({ points, label }: { points: Array<{ lat: number; lon: number; hot?: boolean; count?: number }>; label: string }) {
+const formatCoord = (lat: number, lon: number) =>
+	`${Math.abs(lat).toFixed(0)}°${lat >= 0 ? 'N' : 'S'}, ${Math.abs(lon).toFixed(0)}°${lon >= 0 ? 'E' : 'W'}`;
+
+const LAT_LINES = [60, 30, 0, -30];
+const LON_LINES = [-90, 0, 90];
+
+/** Editorial Natural Earth 110m vector world map with accurate equirectangular pins and hover details. */
+function LiveGeoMap({
+	points,
+	label,
+	mode,
+	stamp,
+}: {
+	points: MapPoint[];
+	label: string;
+	mode: 'live' | 'replay';
+	stamp?: string;
+}) {
+	const [hovered, setHovered] = useState<number | null>(null);
+	const totalVisits = points.reduce((sum, p) => sum + (p.count ?? 1), 0);
+	const activePoint = hovered !== null ? points[hovered] : undefined;
+
 	return (
-		<div className="mb-2.5 overflow-hidden rounded-lg border border-line bg-band/50 px-2 pt-1.5 pb-1">
-			<svg viewBox="0 0 360 160" className="h-24 w-full" role="img" aria-label={label}>
-				{/* Simplified equirectangular continents */}
-				<g fill="var(--line-strong)" opacity="0.45">
-					<path d="M22,28 L108,24 L118,52 L96,74 L72,72 L52,58 L28,44 Z" />
-					<path d="M98,84 L126,90 L132,126 L112,148 L98,124 Z" />
-					<path d="M168,26 L216,24 L218,54 L172,56 Z" />
-					<path d="M166,62 L212,62 L216,104 L196,132 L176,108 L164,84 Z" />
-					<path d="M218,22 L322,26 L312,72 L274,84 L234,74 L218,54 Z" />
-					<path d="M292,102 L336,104 L338,132 L296,130 Z" />
-				</g>
-				{points.map((p, i) => {
-					const cx = Math.max(4, Math.min(356, p.lon + 180));
-					const cy = Math.max(4, Math.min(156, 85 - p.lat * 0.85));
-					const r = Math.min(7, 2.5 + Math.log2((p.count ?? 1) + 1));
-					return (
-						<circle
-							key={`${cx}-${cy}-${i}`}
-							cx={cx}
-							cy={cy}
-							r={r}
-							fill={p.hot ? 'var(--accent)' : 'var(--up)'}
-							opacity="0.88"
-						/>
-					);
-				})}
-			</svg>
+		<div className="mb-2.5 overflow-hidden rounded-xl border border-line bg-band/45">
+			<div className="flex items-center justify-between gap-2 border-b border-line/70 px-3 py-1.5 font-mono text-[10.5px] tracking-wide">
+				<span className="flex items-center gap-1.5 text-ink-2">
+					<span
+						className={`h-1.5 w-1.5 rounded-full ${mode === 'live' ? 'bg-up' : 'bg-accent'}`}
+						aria-hidden="true"
+					/>
+					<span className="uppercase">{mode === 'live' ? 'Live map' : `Replay · ${stamp ?? ''}`}</span>
+				</span>
+				<span className="tnum text-ink-3">
+					{activePoint
+						? `${activePoint.place ?? formatCoord(activePoint.lat, activePoint.lon)} · ${activePoint.count ?? 1} ${(activePoint.count ?? 1) === 1 ? 'visit' : 'visits'}`
+						: `${totalVisits} ${totalVisits === 1 ? (mode === 'live' ? 'active' : 'visit') : (mode === 'live' ? 'active' : 'visits')}`}
+				</span>
+			</div>
+
+			<div className="relative px-1.5 pt-1.5 pb-1">
+				<svg viewBox={WORLD_MAP_VIEWBOX} className="block h-[132px] w-full select-none" role="img" aria-label={label}>
+					{/* Hairline cartographic graticule */}
+					<g stroke="var(--line)" strokeWidth="0.45" strokeDasharray="2 3">
+						{LAT_LINES.map((lat) => {
+							const { y } = projectGeo(lat, 0);
+							return (
+								<line
+									key={`lat-${lat}`}
+									x1={0}
+									x2={360}
+									y1={y}
+									y2={y}
+									strokeDasharray={lat === 0 ? '3 2' : '1.5 3.5'}
+									opacity={lat === 0 ? 0.9 : 0.6}
+								/>
+							);
+						})}
+						{LON_LINES.map((lon) => {
+							const { x } = projectGeo(0, lon);
+							return <line key={`lon-${lon}`} x1={x} x2={x} y1={2} y2={154} opacity={0.55} />;
+						})}
+					</g>
+
+					{/* Simplified Natural Earth 110m landmasses */}
+					<path
+						d={WORLD_LAND_PATH}
+						fill="var(--ink)"
+						fillOpacity="0.11"
+						stroke="var(--ink)"
+						strokeOpacity="0.18"
+						strokeWidth="0.45"
+						strokeLinejoin="round"
+					/>
+
+					{/* Visitor & replay pins */}
+					{points.map((p, i) => {
+						const { x, y } = projectGeo(p.lat, p.lon);
+						const cx = Math.max(4, Math.min(356, x));
+						const cy = Math.max(4, Math.min(152, y));
+						const baseR = Math.min(5.2, 2.2 + Math.log2((p.count ?? 1) + 1) * 0.9);
+						const color = p.hot ? 'var(--accent)' : 'var(--up)';
+						const isHovered = hovered === i;
+						return (
+							<g
+								key={`${cx.toFixed(1)}-${cy.toFixed(1)}-${i}`}
+								className="cursor-pointer outline-none"
+								tabIndex={0}
+								role="button"
+								aria-label={`${p.place ?? formatCoord(p.lat, p.lon)}: ${p.count ?? 1} ${(p.count ?? 1) === 1 ? 'visit' : 'visits'}`}
+								onMouseEnter={() => setHovered(i)}
+								onMouseLeave={() => setHovered((cur) => (cur === i ? null : cur))}
+								onFocus={() => setHovered(i)}
+								onBlur={() => setHovered((cur) => (cur === i ? null : cur))}
+							>
+								{/* Soft radar halo */}
+								<circle cx={cx} cy={cy} r={baseR * (isHovered ? 3.1 : 2.4)} fill={color} opacity={isHovered ? 0.24 : 0.16} />
+								{mode === 'live' && (
+									<circle
+										cx={cx}
+										cy={cy}
+										r={baseR * 2.1}
+										fill="none"
+										stroke={color}
+										strokeWidth="0.7"
+										opacity="0.45"
+									/>
+								)}
+								{/* Crisp cartographic dot with card-toned halo ring */}
+								<circle
+									cx={cx}
+									cy={cy}
+									r={isHovered ? baseR + 0.7 : baseR}
+									fill={color}
+									stroke="var(--card)"
+									strokeWidth="0.85"
+								/>
+							</g>
+						);
+					})}
+				</svg>
+			</div>
 		</div>
 	);
 }
@@ -77,6 +170,7 @@ export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry
 	const entries = real ?? demo;
 	const [now, setNow] = useState(() => Date.now() / 1000);
 	const [replayOpen, setReplayOpen] = useState(false);
+	const [playing, setPlaying] = useState(false);
 	const [buckets, setBuckets] = useState<ReplayBucket[]>([]);
 	const [bucketIdx, setBucketIdx] = useState(0);
 	useEffect(() => {
@@ -84,7 +178,11 @@ export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry
 		return () => clearInterval(t);
 	}, []);
 	useEffect(() => {
-		if (!replayOpen || !conn) return;
+		if (!replayOpen) {
+			setPlaying(false);
+			return;
+		}
+		if (!conn) return;
 		let live = true;
 		apiFetch<{ buckets: ReplayBucket[] }>(conn, `/api/stats/live-replay?siteId=${encodeURIComponent(conn.siteId)}`)
 			.then((r) => {
@@ -98,11 +196,39 @@ export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry
 		};
 	}, [replayOpen, conn]);
 
-	const liveDots = entries
+	useEffect(() => {
+		if (!playing || !replayOpen || buckets.length <= 1) return;
+		const timer = setInterval(() => {
+			setBucketIdx((i) => {
+				if (i >= buckets.length - 1) {
+					setPlaying(false);
+					return i;
+				}
+				return i + 1;
+			});
+		}, 650);
+		return () => clearInterval(timer);
+	}, [playing, replayOpen, buckets.length]);
+
+	const liveDots: MapPoint[] = entries
 		.filter((e) => e.lat != null && e.lon != null)
-		.map((e) => ({ lat: e.lat!, lon: e.lon!, hot: e.intentTier === 'hot' }));
+		.map((e) => ({
+			lat: e.lat!,
+			lon: e.lon!,
+			hot: e.intentTier === 'hot',
+			place: [e.city, e.cc].filter(Boolean).join(', ') || undefined,
+		}));
 	const replayBucket = replayOpen ? buckets[bucketIdx] : undefined;
-	const mapDots = replayOpen ? (replayBucket?.points ?? []) : liveDots;
+	const mapDots: MapPoint[] = replayOpen ? (replayBucket?.points ?? []) : liveDots;
+	const formatTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const bucketTotals = buckets.map((b) => b.points.reduce((s, p) => s + p.count, 0));
+	const maxBucketTotal = Math.max(1, ...bucketTotals);
+
+	const togglePlay = () => {
+		if (buckets.length <= 1) return;
+		if (!playing && bucketIdx >= buckets.length - 1) setBucketIdx(0);
+		setPlaying((v) => !v);
+	};
 
 	return (
 		<div className="px-1">
@@ -120,28 +246,76 @@ export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry
 			)}
 
 			{(replayOpen || liveDots.length > 0) && (
-				<LiveGeoMap points={mapDots} label={replayOpen ? '8-hour visitor replay map' : 'Live visitor map'} />
+				<LiveGeoMap
+					points={mapDots}
+					label={replayOpen ? '8-hour visitor replay map' : 'Live visitor map'}
+					mode={replayOpen ? 'replay' : 'live'}
+					stamp={replayBucket ? formatTime(replayBucket.at) : undefined}
+				/>
 			)}
 
 			{replayOpen && (
-				<div className="mb-2.5 px-2 font-mono text-[11px] text-ink-2">
+				<div className="mb-3 rounded-xl border border-line bg-band/35 px-3 py-2.5 font-mono text-[11px] text-ink-2">
 					{buckets.length > 0 ? (
-						<div className="space-y-1">
-							<input
-								type="range"
-								className="w-full accent-[var(--accent)]"
-								min={0}
-								max={Math.max(0, buckets.length - 1)}
-								value={bucketIdx}
-								onChange={(e) => setBucketIdx(Number(e.target.value))}
-								aria-label="8-hour replay timeline"
-							/>
-							<div className="flex justify-between text-ink-3">
-								<span>{new Date(buckets[0]!.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+						<div className="space-y-2">
+							<div className="flex items-center gap-2.5">
+								<button
+									type="button"
+									onClick={togglePlay}
+									disabled={buckets.length <= 1}
+									className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-card text-ink transition-colors hover:border-accent hover:text-accent disabled:opacity-40"
+									aria-label={playing ? 'Pause 8-hour replay' : 'Play 8-hour replay'}
+								>
+									{playing ? <Pause size={12} aria-hidden="true" /> : <Play size={12} className="translate-x-[0.5px]" aria-hidden="true" />}
+								</button>
+								<div className="min-w-0 flex-1">
+									{/* Mini activity density bars aligned to each 15m replay bucket */}
+									<div className="mb-1 flex h-4 items-end gap-[2px]" aria-hidden="true">
+										{bucketTotals.map((total, idx) => {
+											const pct = total > 0 ? Math.max(20, Math.round((total / maxBucketTotal) * 100)) : 8;
+											const active = idx === bucketIdx;
+											const past = idx < bucketIdx;
+											return (
+												<button
+													key={buckets[idx]!.at}
+													type="button"
+													tabIndex={-1}
+													onClick={() => {
+														setPlaying(false);
+														setBucketIdx(idx);
+													}}
+													className="flex h-full flex-1 items-end rounded-[1px] focus:outline-none"
+												>
+													<span
+														className={`block w-full rounded-[1px] transition-colors ${
+															active ? 'bg-accent' : past && total > 0 ? 'bg-up/70' : total > 0 ? 'bg-ink/25' : 'bg-line'
+														}`}
+														style={{ height: `${pct}%` }}
+													/>
+												</button>
+											);
+										})}
+									</div>
+									<input
+										type="range"
+										className="gl-scrubber block w-full"
+										min={0}
+										max={Math.max(0, buckets.length - 1)}
+										value={bucketIdx}
+										onChange={(e) => {
+											setPlaying(false);
+											setBucketIdx(Number(e.target.value));
+										}}
+										aria-label="8-hour replay timeline"
+									/>
+								</div>
+							</div>
+							<div className="tnum flex items-center justify-between text-[10.5px] text-ink-3">
+								<span>{formatTime(buckets[0]!.at)}</span>
 								<span className="font-medium text-ink">
-									{replayBucket ? new Date(replayBucket.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+									{replayBucket ? formatTime(replayBucket.at) : ''}
 								</span>
-								<span>{new Date(buckets.at(-1)!.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+								<span>{formatTime(buckets.at(-1)!.at)}</span>
 							</div>
 						</div>
 					) : (
@@ -151,7 +325,9 @@ export function LiveFeed({ entries: real, hot = 0, conn }: { entries?: LiveEntry
 			)}
 
 			{!entries.length ? (
-				<p className="px-2 py-5 text-center text-[13px] text-ink-3">Nobody on the site right now. Visits and sales appear here the moment they happen.</p>
+				<p className="px-2 py-5 text-center text-[13px] text-ink-3">
+					{replayOpen ? 'No live visitors right now — scrub or press play to inspect the 8-hour replay above.' : 'Nobody on the site right now. Visits and sales appear here the moment they happen.'}
+				</p>
 			) : (
 				<ul className="space-y-0.5" aria-live="polite" aria-label="Live visitors and sales">
 					{entries.map((e) => {

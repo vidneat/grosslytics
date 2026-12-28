@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MainChart, Milestones, ProfitBridge } from './charts';
-import { JourneyDrawer } from './live';
+import { JourneyDrawer, LiveFeed } from './live';
+import { projectGeo, WORLD_LAND_PATH } from './world-map-data';
 import { CurrencyContext } from './ui';
 
 test('independent purchase milestones handle empty and untracked-buyer counts without false drop-offs', () => {
@@ -73,4 +74,21 @@ test('JourneyDrawer deducts partial and full refunds from You kept', () => {
 	expect(fullHtml).toContain('Refunded');
 	expect(fullHtml).toContain('-$3.20');
 	expect(fullHtml).not.toContain('$96.80');
+});
+
+test('LiveFeed renders Natural Earth vector world map with accurately projected pins', () => {
+	const mumbai = projectGeo(19.08, 72.88);
+	expect(mumbai.x).toBeCloseTo(252.88, 1);
+	expect(mumbai.y).toBeGreaterThan(68);
+	expect(mumbai.y).toBeLessThan(73);
+	expect(WORLD_LAND_PATH.length).toBeGreaterThan(2000);
+
+	const html = renderToStaticMarkup(
+		<CurrencyContext.Provider value="USD">
+			<LiveFeed entries={[{ id: '1', cc: 'IN', city: 'Mumbai', page: '/pricing', src: 'chatgpt.com', label: 'chatgpt.com', at: 1_700_000_000, lat: 19.08, lon: 72.88, intentTier: 'hot' }]} hot={1} />
+		</CurrencyContext.Provider>,
+	);
+	expect(html).toContain('Live visitor map');
+	expect(html).toContain('Mumbai, IN: 1 visit');
+	expect(html).toContain('1 active');
 });

@@ -373,14 +373,14 @@ export function journeyFor(id: string): JourneyStep[] {
 }
 
 /** Pools for the simulated live feed. */
-export const LIVE_POOL = [
-	{ cc: 'US', city: 'Seattle', page: '/pricing', src: 'chatgpt.com', label: 'chatgpt.com' },
-	{ cc: 'IN', city: 'Pune', page: '/', src: 'x.com', label: 'x.com' },
-	{ cc: 'GB', city: 'Manchester', page: '/blog/how-we-hit-10k-mrr', src: 'news.ycombinator.com', label: 'Hacker News' },
-	{ cc: 'DE', city: 'Munich', page: '/docs', src: 'google.com', label: 'google.com' },
-	{ cc: 'BR', city: 'São Paulo', page: '/', src: 'instagram.com', label: 'Instagram app' },
-	{ cc: 'FR', city: 'Paris', page: '/compare/datafast', src: 'perplexity.ai', label: 'perplexity.ai' },
-	{ cc: 'CA', city: 'Vancouver', page: '/pricing', src: 'linkedin.com', label: 'LinkedIn app' },
-	{ cc: 'AU', city: 'Sydney', page: '/changelog', src: '', label: 'Shared link' },
-	{ cc: 'NL', city: 'Amsterdam', page: '/pricing', src: 'reddit.com', label: 'reddit.com' },
+export const LIVE_POOL: Array<{ cc: string; city: string; page: string; src: string; label: string; lat: number; lon: number; intentTier?: 'hot' | 'warm' | 'cold' }> = [
+	{ cc: 'US', city: 'Seattle', page: '/pricing', src: 'chatgpt.com', label: 'chatgpt.com', lat: 47.6, lon: -122.3, intentTier: 'hot' },
+	{ cc: 'IN', city: 'Pune', page: '/', src: 'x.com', label: 'x.com', lat: 18.5, lon: 73.9 },
+	{ cc: 'GB', city: 'Manchester', page: '/blog/how-we-hit-10k-mrr', src: 'news.ycombinator.com', label: 'Hacker News', lat: 53.5, lon: -2.2 },
+	{ cc: 'DE', city: 'Munich', page: '/docs', src: 'google.com', label: 'google.com', lat: 48.1, lon: 11.6 },
+	{ cc: 'BR', city: 'São Paulo', page: '/', src: 'instagram.com', label: 'Instagram app', lat: -23.5, lon: -46.6 },
+	{ cc: 'FR', city: 'Paris', page: '/compare/datafast', src: 'perplexity.ai', label: 'perplexity.ai', lat: 48.9, lon: 2.4 },
+	{ cc: 'CA', city: 'Vancouver', page: '/pricing', src: 'linkedin.com', label: 'LinkedIn app', lat: 49.3, lon: -123.1, intentTier: 'hot' },
+	{ cc: 'AU', city: 'Sydney', page: '/changelog', src: '', label: 'Shared link', lat: -33.9, lon: 151.2 },
+	{ cc: 'NL', city: 'Amsterdam', page: '/pricing', src: 'reddit.com', label: 'reddit.com', lat: 52.4, lon: 4.9, intentTier: 'hot' },
 ];

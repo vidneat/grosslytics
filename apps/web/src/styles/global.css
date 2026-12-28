@@ -249,6 +249,49 @@
 		font-variant-numeric: tabular-nums;
 	}
 
+	/* Hairline editorial scrubber for 8-hour geo replay */
+	.gl-scrubber {
+		-webkit-appearance: none;
+		appearance: none;
+		height: 16px;
+		background: transparent;
+		cursor: pointer;
+	}
+	.gl-scrubber::-webkit-slider-runnable-track {
+		height: 3px;
+		border-radius: 9999px;
+		background: var(--line-strong);
+	}
+	.gl-scrubber::-webkit-slider-thumb {
+		-webkit-appearance: none;
+		appearance: none;
+		width: 12px;
+		height: 12px;
+		margin-top: -4.5px;
+		border-radius: 9999px;
+		background: var(--accent);
+		border: 2px solid var(--card);
+		box-shadow: 0 0 0 1px var(--accent);
+		transition: transform 0.12s ease-out;
+	}
+	.gl-scrubber:hover::-webkit-slider-thumb,
+	.gl-scrubber:focus-visible::-webkit-slider-thumb {
+		transform: scale(1.18);
+	}
+	.gl-scrubber::-moz-range-track {
+		height: 3px;
+		border-radius: 9999px;
+		background: var(--line-strong);
+	}
+	.gl-scrubber::-moz-range-thumb {
+		width: 12px;
+		height: 12px;
+		border-radius: 9999px;
+		background: var(--accent);
+		border: 2px solid var(--card);
+		box-shadow: 0 0 0 1px var(--accent);
+	}
+
 	/* Long-form article text (compare pages) */
 	.prose-g p {
 		color: var(--ink-2);
