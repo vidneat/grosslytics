@@ -7,6 +7,7 @@ import { liveAuthorized, type LiveGrant } from './live-auth.js';
 const MAX_VISITORS = 5_000;
 const AUTH_CACHE_MS = 30_000;
 const PRESENCE_BROADCAST_MS = 1_000;
+const LEAVE_GRACE_MS = 15_000;
 const REPLAY_BUCKET_MS = 15 * 60_000;
 const REPLAY_MAX_BUCKETS = 32; // 8 hours
 const PRICING_PATH = /\/(pricing|plans|checkout|upgrade|billing|buy|subscribe|demo)/i;
@@ -18,6 +19,7 @@ interface VisitorPresence {
 	country: string;
 	city: string;
 	timestamp: number;
+	leftAt?: number;
 	lat?: number;
 	lon?: number;
 	pagesViewed?: number;
@@ -56,7 +58,11 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			const stored = Array.from((await this.ctx.storage.list<VisitorPresence>({ prefix: 'v:' })).values())
 				.sort((a, b) => a.timestamp - b.timestamp);
 			const overflow = stored.length > MAX_VISITORS ? stored.splice(0, stored.length - MAX_VISITORS) : [];
-			for (const v of stored) this.visitors.set(v.visitorId, v);
+			let earliest: number | undefined;
+			for (const v of stored) {
+				this.visitors.set(v.visitorId, v);
+				if (v.leftAt != null) earliest = earliest == null ? v.leftAt + LEAVE_GRACE_MS : Math.min(earliest, v.leftAt + LEAVE_GRACE_MS);
+			}
 			if (overflow.length) await this.deleteKeys(overflow.map((v) => `v:${v.visitorId}`));
 			const replayEntries = await this.ctx.storage.list<Record<string, number>>({ prefix: 'r:' });
 			const cutoff = Date.now() - REPLAY_MAX_BUCKETS * REPLAY_BUCKET_MS;
@@ -67,7 +73,7 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 				else this.replay.set(at, new Map(Object.entries(pts)));
 			}
 			if (oldBuckets.length) await this.deleteKeys(oldBuckets);
-			if (this.visitors.size) await this.armAlarm();
+			if (this.visitors.size) await this.armAlarm(earliest);
 		});
 	}
 
@@ -98,9 +104,16 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		// 2. Internal presence ping from POST /api/event
 		if (url.pathname === '/internal/presence' && request.method === 'POST') {
 			const data = (await request.json()) as PresencePing;
-			const prev = this.visitors.get(data.visitorId);
+			const now = Date.now();
+			const rawPrev = this.visitors.get(data.visitorId);
+			const prev = rawPrev && !this.isExpired(rawPrev, now) ? rawPrev : undefined;
 			const eventType = data.eventType ?? 'pageview';
-			const page = data.page || prev?.page || '/';
+			// Never resurrect an already-evicted or expired visitor when a stale tab finally closes.
+			if (eventType === 'leave' && !prev) return new Response('OK', { status: 200 });
+			const isLeave = eventType === 'leave';
+			// A delayed leave from an older page or reload must not overwrite a newer page or mark it departed.
+			const leavesCurrentPage = isLeave && (!data.page || data.page === prev!.page) && data.timestamp >= prev!.timestamp;
+			const page = isLeave ? prev!.page : data.page || prev?.page || '/';
 			const lat = typeof data.lat === 'number' && Number.isFinite(data.lat) ? data.lat : prev?.lat;
 			const lon = typeof data.lon === 'number' && Number.isFinite(data.lon) ? data.lon : prev?.lon;
 			const next: VisitorPresence = {
@@ -109,12 +122,13 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 				source: data.source || prev?.source || 'Direct',
 				country: data.country || prev?.country || 'XX',
 				city: data.city || prev?.city || '',
-				timestamp: data.timestamp,
+				timestamp: isLeave ? prev!.timestamp : data.timestamp,
+				...(leavesCurrentPage ? { leftAt: data.timestamp } : !isLeave ? {} : prev?.leftAt != null ? { leftAt: prev.leftAt } : {}),
 				...(lat != null && lon != null ? { lat, lon } : {}),
 				pagesViewed: (prev?.pagesViewed ?? 0) + (eventType === 'pageview' ? 1 : prev ? 0 : 1),
 				viewedPricing: Boolean(prev?.viewedPricing || PRICING_PATH.test(page)),
 				maxScrollPct: Math.max(prev?.maxScrollPct ?? 0, typeof data.sd === 'number' ? Math.min(100, Math.max(0, data.sd)) : 0),
-				readSec: (prev?.readSec ?? 0) + (eventType === 'leave' && typeof data.dur === 'number' ? Math.min(3600, Math.max(0, Math.round(data.dur))) : 0),
+				readSec: (prev?.readSec ?? 0) + (isLeave && typeof data.dur === 'number' ? Math.min(3600, Math.max(0, Math.round(data.dur))) : 0),
 				goalCount: (prev?.goalCount ?? 0) + (eventType === 'goal' ? 1 : 0),
 			};
 			const intent = computeVisitorIntent(next);
@@ -148,7 +162,7 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 				}
 			}
 
-			await this.armAlarm();
+			await this.armAlarm(leavesCurrentPage ? data.timestamp + LEAVE_GRACE_MS : undefined);
 			await this.schedulePresenceBroadcast();
 			return new Response('OK', { status: 200 });
 		}
@@ -179,16 +193,22 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		return new Response('Not found', { status: 404 });
 	}
 
-	/** Evicts stale visitors older than 5 minutes */
+	private isExpired(v: VisitorPresence, now: number): boolean {
+		return v.timestamp < now - PRESENCE_TTL_MS || (v.leftAt != null && v.leftAt + LEAVE_GRACE_MS <= now);
+	}
+
+	/** Evicts stale visitors older than 5 minutes or departed past the 15s grace window */
 	async alarm(): Promise<void> {
 		const now = Date.now();
 		for (const [key, exp] of this.authCache) if (exp <= now) this.authCache.delete(key);
-		const cutoff = now - PRESENCE_TTL_MS;
 		const stale: string[] = [];
+		let nextWake = now + 60_000;
 		for (const [id, v] of this.visitors.entries()) {
-			if (v.timestamp < cutoff) {
+			if (this.isExpired(v, now)) {
 				this.visitors.delete(id);
 				stale.push(`v:${id}`);
+			} else if (v.leftAt != null) {
+				nextWake = Math.min(nextWake, v.leftAt + LEAVE_GRACE_MS);
 			}
 		}
 		const replayCutoff = now - REPLAY_MAX_BUCKETS * REPLAY_BUCKET_MS;
@@ -207,12 +227,15 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 		}
 
 		// Only while someone is online: an idle hub must not wake every minute forever
-		if (this.visitors.size || this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+		if (this.visitors.size || this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(Math.max(now + 1_000, nextWake));
 	}
 
-	/** Starts the eviction alarm unless one is already pending. */
-	private async armAlarm(): Promise<void> {
-		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+	/** Starts (or pulls earlier) the eviction alarm unless a sooner alarm is already pending. */
+	private async armAlarm(target?: number): Promise<void> {
+		const now = Date.now();
+		const desired = Math.max(now + 1_000, target ?? now + 60_000);
+		const current = await this.ctx.storage.getAlarm();
+		if (current === null || desired < current) await this.ctx.storage.setAlarm(desired);
 	}
 
 	// One storage call per 128 keys (the API's limit) instead of one awaited call per visitor after a traffic spike
@@ -225,9 +248,15 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 	}
 
 	private buildPresenceMessage(): LivePresenceUpdate {
+		const now = Date.now();
+		const active: VisitorPresence[] = [];
 		let hotVisitors = 0;
-		for (const v of this.visitors.values()) if (v.intentTier === 'hot') hotVisitors++;
-		const recent = Array.from(this.visitors.values())
+		for (const v of this.visitors.values()) {
+			if (this.isExpired(v, now)) continue;
+			active.push(v);
+			if (v.intentTier === 'hot') hotVisitors++;
+		}
+		const recent = active
 			.sort((a, b) => b.timestamp - a.timestamp)
 			.slice(0, 20)
 			.map((v) => ({
@@ -243,7 +272,7 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 
 		return {
 			type: 'presence',
-			onlineVisitors: this.visitors.size,
+			onlineVisitors: active.length,
 			hotVisitors,
 			recentVisitors: recent,
 		};

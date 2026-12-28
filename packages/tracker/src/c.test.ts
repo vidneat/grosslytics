@@ -66,3 +66,32 @@ test('served click tracker skips editable and private regions and uses explicit 
 		{ el: 'button', dead: 0, rage: 0 },
 	]);
 });
+
+test('served click tracker falls back to window.__glv when localStorage is blocked', () => {
+	const payloads: any[] = [];
+	let click: (event: { target: ClickElement; composedPath: () => ClickElement[] }) => void;
+	const broken = { getItem: () => { throw new Error('blocked'); } };
+	const globals = {
+		window: { __glv: ['vid-from-mem', 'ses-from-mem'] },
+		document: {
+			currentScript: new ClickElement('SCRIPT', { 'data-site-id': 'site', 'data-api': 'https://analytics.example.test/api/event' }),
+			addEventListener: (_: string, listener: typeof click) => { click = listener; },
+		},
+		navigator: {},
+		localStorage: broken,
+		sessionStorage: broken,
+		location: { pathname: '/pricing' },
+		Element: ClickElement,
+		getComputedStyle: () => ({ cursor: 'auto' }),
+		fetch: (_: string, options: { body: string }) => {
+			payloads.push(JSON.parse(options.body));
+			return Promise.resolve();
+		},
+	};
+	const script = readFileSync(new URL('../../../apps/web/public/c.js', import.meta.url), 'utf8');
+	new Function(...Object.keys(globals), script)(...Object.values(globals));
+	const button = new ClickElement('BUTTON', { 'aria-label': 'Start free' });
+	click!({ target: button, composedPath: () => [button] });
+	expect(payloads).toHaveLength(1);
+	expect(payloads[0]).toMatchObject({ vid: 'vid-from-mem', ses: 'ses-from-mem', t: 'click', src: '' });
+});

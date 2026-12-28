@@ -220,6 +220,54 @@ test('same-site second page load preserves session UTMs without sending nulls', 
 	expect(nextSent[0]).toMatchObject({ src: 'google', us: 'google', um: 'cpc', uc: 'launch' });
 });
 
+test('same-tab navigation keeps visitor ID, session, and source via window.name when Web Storage getters throw, without cross-site leakage', () => {
+	const runPage = (path: string, search: string, referrer: string, name: string, opts: { sid?: string; origin?: string } = {}) => {
+		const sent: any[] = [];
+		const g: any = {
+			name,
+			document: {
+				currentScript: { getAttribute: (k: string) => ({ 'data-site-id': opts.sid ?? 's1', 'data-api': 'http://a/api/event' }[k] ?? null) },
+				referrer,
+				visibilityState: 'visible',
+				addEventListener: () => {},
+				querySelectorAll: () => [],
+				documentElement: {},
+			},
+			navigator: { userAgent: 'Mozilla/5.0' },
+			fetch: (_: string, o: { body: string }) => (sent.push(JSON.parse(o.body)), Promise.resolve()),
+			location: { pathname: path, search, origin: opts.origin ?? 'https://acme.io', hash: '' },
+			performance: { now: () => 0 },
+			URL,
+			URLSearchParams,
+			crypto,
+			history: { pushState() {}, replaceState() {} },
+			addEventListener: () => {},
+		};
+		// Mirror browsers with "Block all cookies" where accessing the getter itself throws SecurityError
+		Object.defineProperty(g, 'localStorage', { get() { throw new Error('SecurityError'); } });
+		Object.defineProperty(g, 'sessionStorage', { get() { throw new Error('SecurityError'); } });
+		g.window = g;
+		new Function(...Object.keys(g), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(g));
+		return { sent, g };
+	};
+
+	const first = runPage('/', '?utm_source=x', '', '');
+	const second = runPage('/compare/datafast-alternative/', '', 'https://acme.io/', first.g.name);
+	expect(second.sent[0].vid).toBe(first.sent[0].vid);
+	expect(second.sent[0].ses).toBe(first.sent[0].ses);
+	expect(second.sent[0].src).toBe('x');
+	expect(second.g.__glv).toEqual([first.sent[0].vid, first.sent[0].ses]);
+
+	// Navigating to a different site in the same tab must NOT adopt the prior site's visitor/session ID
+	const otherSite = runPage('/', '', 'https://acme.io/', second.g.name, { sid: 's2', origin: 'https://other.io' });
+	expect(otherSite.sent[0].vid).not.toBe(first.sent[0].vid);
+	expect(otherSite.sent[0].ses).not.toBe(first.sent[0].ses);
+
+	// Never clobber an app's existing custom window.name
+	const custom = runPage('/', '', '', 'my-app-window');
+	expect(custom.g.name).toBe('my-app-window');
+});
+
 test('public-tracker/src/g.ts stays in sync with packages/tracker/src/g.ts', () => {
 	const publicSource = new URL('../../../public-tracker/src/g.ts', import.meta.url);
 	if (!existsSync(publicSource)) return;

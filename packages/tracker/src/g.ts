@@ -30,27 +30,41 @@ if (!w.__gl && !n.webdriver) {
 		const J = JSON.stringify;
 		const PV = 'pageview';
 		const id = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
-		const get = (k: string, isSes?: boolean, set?: string): string => {
+		const ok = (v: any) => (typeof v === 'string' && /^[\w-]{8,64}$/.test(v) ? v : '');
+		const rd = (k: string, s?: boolean, v?: string) => {
 			try {
-				const st = isSes ? w.sessionStorage : w.localStorage;
-				const v: string = set || st.getItem(k) || id();
-				st.setItem(k, v);
-				return v;
-			} catch { return set || id(); }
+				const t = s ? w.sessionStorage : w.localStorage;
+				return v ? (t.setItem(k, v), v) : t.getItem(k) || '';
+			} catch { return v || ''; }
 		};
+		// Same-tab fallback scoped to this site+root when Web Storage is blocked or cleared on navigation.
+		let wn: any[] = [];
+		let wnOk = 0;
+		try {
+			const nm = w.name;
+			const p = nm ? JSON.parse(nm) : 0;
+			if (nm === '' || p?.[0] === '__gl') {
+				wnOk = 1;
+				if (p?.[1] === sid && p[2] && same(p[2])) wn = p;
+			}
+		} catch {}
 
 		let pth = l.pathname;
 		const sp = new URLSearchParams(l.search);
 		const q = (k: string) => sp.get(k) || void 0;
-		const hv = q('_glv');
-		const handoff = /^[\w-]{8,64}$/.test(hv || '');
+		const hv = ok(q('_glv'));
+		const handoff = !!hv;
 		if (handoff) {
 			sp.delete('_glv');
 			h.replaceState?.(null, '', pth + ('' + sp ? '?' + sp : '') + (l.hash || ''));
 		}
 		const qs = '' + sp;
-		const vid = get('gl_vid', false, handoff ? hv : '');
-		const ses = get('gl_ses', true);
+		const V = 'gl_vid';
+		const S = 'gl_ses';
+		const vid = rd(V, false, hv || rd(V) || rd(V, true) || ok(wn[3]) || id());
+		const ses = rd(S, true, rd(S, true) || ok(wn[4]) || id());
+		rd(V, true, vid);
+		w.__glv = [vid, ses];
 		const refHost = referrerHost(d.referrer);
 		const own = !!refHost && (refHost === rawHost || same(refHost));
 		let u = 'source,medium,campaign,content,term'.split(',').map((k) => q('utm_' + k));
@@ -74,16 +88,22 @@ if (!w.__gl && !n.webdriver) {
 			src = pth !== '/' || qs ? 'Direct (Shared Link)' : DIRECT;
 		}
 		// Clicking between your own pages keeps the source and UTMs the visit arrived with, so your site never takes credit for itself
+		const keep = (own || handoff) && !tag && !m;
+		const fb = handoff ? '' : typeof wn[5] === 'string' ? wn[5] : DIRECT;
 		try {
 			const ss = w.sessionStorage;
-			if ((own || handoff) && !tag && !m) {
-				src = ss.gl_s ?? (handoff ? (ss.gl_s = '') : DIRECT);
+			if (keep) {
+				src = ss.gl_s ?? (handoff ? (ss.gl_s = '') : fb);
 				if (!u[1] && !u[2] && ss.gl_u) u = JSON.parse(ss.gl_u).map((x: any) => x || void 0);
 			} else {
 				ss.gl_s = src;
 				ss.gl_u = u.some(Boolean) ? J(u) : '';
 			}
-		} catch {}
+		} catch {
+			if (keep) src = fb;
+		}
+		src = src.slice(0, 100);
+		if (wnOk) try { w.name = J(['__gl', sid, siteRoot, vid, ses, src]); } catch {}
 
 		const now = () => performance.now();
 		const isVis = () => d.visibilityState === 'visible';

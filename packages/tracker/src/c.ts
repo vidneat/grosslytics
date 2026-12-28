@@ -24,7 +24,8 @@ if (sid && !w.__glc && !navigator.webdriver) {
 
 	d.addEventListener('click', (e) => {
 		const el = e.target as Element;
-		const vid = get(() => localStorage, 'gl_vid');
+		const mem = w.__glv;
+		const vid = mem?.[0] || get(() => localStorage, 'gl_vid') || get(() => sessionStorage, 'gl_vid');
 		if (!el?.closest || !vid) return; // g.js not loaded: nothing to attach clicks to
 		if (d.designMode === 'on' || e.composedPath().some((node) => node instanceof Element && node.matches('[contenteditable], [data-gl-private]'))) return;
 		const hit = el.closest('a,button,input,select,textarea,label,summary,[role=button],[onclick],[data-gl-goal],[tabindex]');
@@ -47,7 +48,7 @@ if (sid && !w.__glc && !navigator.webdriver) {
 			mode: 'no-cors',
 			referrerPolicy: 'strict-origin',
 			// Empty src lets the server inherit the visitor's real source/category without overwriting last-touch attribution.
-			body: JSON.stringify({ sid, vid, ses: get(() => sessionStorage, 'gl_ses') || vid, t: 'click', n: analyticsPath(location.pathname), src: '', ref: '', sd: 0, dur: 0, meta }),
+			body: JSON.stringify({ sid, vid, ses: mem?.[1] || get(() => sessionStorage, 'gl_ses') || vid, t: 'click', n: analyticsPath(location.pathname), src: '', ref: '', sd: 0, dur: 0, meta }),
 		}).catch(() => {});
 	}, { capture: true, passive: true });
 }
