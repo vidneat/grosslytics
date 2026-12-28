@@ -152,15 +152,18 @@ export function noindex(host: string, dist: string): void {
 	writeFileSync(join(dist, 'robots.txt'), 'User-agent: *\nAllow: /\n');
 }
 
-// shortcut: runs `npx` without a shell, which Windows can't resolve; macOS and Linux only until someone needs Windows.
 // Runs inside DIR by default, so a wrangler.toml in the user's own folder is never read or edited.
 // Quiet steps get no stdin: a prompt fails instead of waiting invisibly.
-export const wrangler = (args: string[], opts: { cwd?: string; input?: string; quiet?: boolean } = {}) =>
-	execFileSync('npx', ['--yes', 'wrangler@4', ...args], {
+// On Windows, Node 20.12+/22+ requires shell:true to invoke npx.cmd (CVE-2024-27980).
+export const wrangler = (args: string[], opts: { cwd?: string; input?: string; quiet?: boolean } = {}) => {
+	const isWin = process.platform === 'win32';
+	return execFileSync(isWin ? 'npx.cmd' : 'npx', ['--yes', 'wrangler@4', ...args], {
 		cwd: opts.cwd ?? DIR,
 		input: opts.input,
+		shell: isWin,
 		stdio: [opts.input !== undefined ? 'pipe' : opts.quiet ? 'ignore' : 'inherit', opts.quiet ? 'pipe' : 'inherit', 'pipe'],
 	})?.toString() ?? '';
+};
 
 /** The hostname a version of the API serves, from its TRACKER_ORIGIN setting (`wrangler versions view --json`). */
 export const versionHost = (version: { resources?: { bindings?: Array<{ name?: string; text?: string }> } }): string | null => {
