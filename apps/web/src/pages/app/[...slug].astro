@@ -34,7 +34,15 @@ const stripeTotals = [
 				<p class="mt-4 text-[13px] text-ink-2">The interactive dashboard below uses sample data.</p>
 			</section>
 		)}
-		{demo ? <DashboardIsland client:only="react" source="demo" /> : <DashboardIsland client:only="react" source="api" />}
+		{demo ? (
+			<DashboardIsland client:only="react" source="demo">
+				<p slot="fallback" class="px-5 pt-14 text-center text-[13px] text-ink-3" role="status">Loading demo workspace…</p>
+			</DashboardIsland>
+		) : (
+			<DashboardIsland client:only="react" source="api">
+				<p slot="fallback" class="px-5 pt-14 text-center text-[13px] text-ink-3" role="status">Loading workspace…</p>
+			</DashboardIsland>
+		)}
 		<p class="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 max-w-7xl px-5 text-center text-[13px]">
 			{demo ? (
 				<>

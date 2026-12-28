@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '@nanostores/react';
 import {
 	ArrowRight,
@@ -46,6 +46,7 @@ import {
 	logout,
 	rangeQuery,
 	saveConnection,
+	SESSION_EXPIRED_EVENT,
 	useLiveSocket,
 	useRemoteDashboard,
 	type Connection,
@@ -331,6 +332,23 @@ function readUrlState(): { range?: Range; custom?: DashCustomRange; model?: Mode
  * The dashboard. `source` picks the data: the sample dashboard or the owner's API (/app).
  * `publicDemo` renders the sample dataset using the public share-page chrome (used by `/share/demo`).
  */
+class DashboardErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+	state: { error: Error | null } = { error: null };
+	static getDerivedStateFromError(error: Error) {
+		return { error };
+	}
+	render() {
+		if (!this.state.error) return this.props.children;
+		return (
+			<div className="mx-auto mt-10 max-w-[460px] rounded-xl bg-card p-7 text-center ring-1 ring-line" role="alert">
+				<h2 className="text-[18px] font-semibold">Workspace failed to load</h2>
+				<p className="mt-2 text-[13.5px] text-ink-2">{this.state.error.message || 'An unexpected error occurred while rendering this view.'}</p>
+				<button type="button" className="btn btn-primary mt-5" onClick={() => location.reload()}>Reload workspace</button>
+			</div>
+		);
+	}
+}
+
 export default function DashboardIsland({
 	site = 'acme.io',
 	variant = 'full',
@@ -342,7 +360,7 @@ export default function DashboardIsland({
 	source?: Source;
 	publicDemo?: boolean;
 }) {
-	if (source === 'api') return <OwnerDashboard variant={variant} />;
+	if (source === 'api') return <DashboardErrorBoundary><OwnerDashboard variant={variant} /></DashboardErrorBoundary>;
 	return <Workspace site={site} variant={variant} source={source} publicDemo={publicDemo} />;
 }
 
@@ -379,6 +397,7 @@ function OwnerDashboard({ variant }: { variant: 'full' | 'preview' }) {
 	const [conn, setConn] = useState<Connection | null | undefined>(undefined);
 	const [sites, setSites] = useState<SiteInfo[] | null>(null);
 	const [picking, setPicking] = useState(false);
+	const [sessionError, setSessionError] = useState('');
 	const lockSite = useCallback(
 		(siteId: string) =>
 			setSites((list) =>
@@ -388,6 +407,17 @@ function OwnerDashboard({ variant }: { variant: 'full' | 'preview' }) {
 	);
 	useEffect(() => setConn(new URLSearchParams(location.search).has('signup') ? null : loadConnection()), []);
 	useEffect(() => {
+		if (!conn || conn.token) return;
+		const onExpired = () => {
+			setSessionError('Your session has ended. Sign in again.');
+			setSites(null);
+			setPicking(false);
+			setConn(null);
+		};
+		window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+		return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+	}, [conn]);
+	useEffect(() => {
 		if (!conn) return;
 		const controller = new AbortController();
 		apiFetch<{ sites: SiteInfo[] }>(conn, '/api/stats/sites', { signal: controller.signal }).then(
@@ -395,7 +425,7 @@ function OwnerDashboard({ variant }: { variant: 'full' | 'preview' }) {
 				if (!controller.signal.aborted) setSites(r.sites);
 			},
 			() => {
-				if (!controller.signal.aborted) setSites([]);
+				if (!controller.signal.aborted && (conn.token || loadConnection())) setSites([]);
 			},
 		);
 		return () => controller.abort();
@@ -404,11 +434,12 @@ function OwnerDashboard({ variant }: { variant: 'full' | 'preview' }) {
 	const connect = (c: Connection | null) => {
 		saveConnection(c);
 		if (c?.api !== conn?.api || c?.token !== conn?.token || c?.siteId !== conn?.siteId) setSites(null);
+		setSessionError('');
 		setConn(c);
 		setPicking(false);
 	};
-	if (conn === undefined) return null;
-	if (!conn) return <div className="px-5 pt-10"><Connect onConnect={connect} /></div>;
+	if (conn === undefined) return <p className="px-5 pt-14 text-center text-[13px] text-ink-3" role="status">Loading workspace…</p>;
+	if (!conn) return <div className="px-5 pt-10"><Connect onConnect={connect} initialError={sessionError} /></div>;
 	if (!sites) return <p className="px-5 pt-10 text-center text-[13px] text-ink-3" role="status">Checking your sites…</p>;
 	const current = sites.find((s) => s.id === conn.siteId);
 	if (picking || !current || current.planPaused) {

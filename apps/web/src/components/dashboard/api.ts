@@ -50,6 +50,7 @@ export async function logout(api: string): Promise<void> {
 }
 
 export const saveConnection = (c: Connection | null) => (c && !c.token ? localStorage.setItem(KEY, JSON.stringify(c)) : localStorage.removeItem(KEY));
+export const SESSION_EXPIRED_EVENT = 'grosslytics:session-expired';
 
 class FooterRequiredError extends Error {}
 
@@ -58,17 +59,23 @@ export async function apiFetch<T>(c: Pick<Connection, 'api' | 'token'>, path: st
 	if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) {
 		throw new Error('Connect to an HTTPS API address. Local development also supports HTTP on localhost.');
 	}
+	const token = c.token.trim();
+	const headers = new Headers(init?.headers);
+	if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+	if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`);
 	const res = await fetch(`${c.api.replace(/\/$/, '')}${path}`, {
 		...init,
-		headers: { authorization: `Bearer ${c.token}`, 'content-type': 'application/json', ...init?.headers },
+		headers,
 	});
 	if (!res.ok) {
-		if (res.status === 401 && !c.token) {
-			// Session expired or signed out elsewhere: forget the site choice and show the sign-in screen
-			saveConnection(null);
-			location.reload();
+		if (res.status === 401) {
+			if (!token) {
+				// Session expired or signed out elsewhere: forget the site choice and return to sign-in without reloading in a loop
+				if (typeof localStorage !== 'undefined') saveConnection(null);
+				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+			}
+			throw new Error(token ? 'The API token was rejected.' : 'Your session has ended. Sign in again.');
 		}
-		if (res.status === 401) throw new Error(c.token ? 'The API token was rejected.' : 'Your session has ended. Sign in again.');
 		const text = await res.text().catch(() => '');
 		let msg = text;
 		let footer = false;

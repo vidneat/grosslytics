@@ -67,16 +67,24 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			setBusy(false);
 		}
 	};
-	const loadSites = (a = api, t = token) =>
+	const loadSites = (a = api, t = token, fallbackMode?: Mode) =>
 		run(async () => {
-			const r = await apiFetch<{ sites: SiteInfo[] }>({ api: a, token: t }, '/api/stats/sites');
-			setApi(a);
-			setToken(t);
-			setSites(r.sites);
+			try {
+				const r = await apiFetch<{ sites: SiteInfo[] }>({ api: a, token: t }, '/api/stats/sites');
+				setApi(a);
+				setToken(t);
+				setSites(r.sites);
+				if (fallbackMode) setMode(fallbackMode);
+			} catch (e) {
+				if (fallbackMode) setMode(fallbackMode);
+				throw e;
+			}
 		});
-	const nextOAuth = () => {
+	const nextRedirect = () => {
 		const next = new URLSearchParams(location.search).get('next');
-		return next && next.startsWith('/oauth/authorize?') ? next : null;
+		if (!next || next.startsWith('//')) return null;
+		if (next.startsWith('/oauth/authorize?') || next === '/license' || next === '/license/' || next.startsWith('/license/?')) return next;
+		return null;
 	};
 	// Ask this site's own API whether to show "set a password", "sign in", or the sites; no API here means the remote form
 	const probe = () =>
@@ -91,12 +99,14 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 					setMode(s.cloud ? 'signup' : 'cloud-unavailable');
 					return;
 				}
-				setMode(s.cloud || s.passwordSet ? 'login' : 'setup');
+				const fallbackMode: Mode = s.cloud || s.passwordSet ? 'login' : 'setup';
 				if (s.signedIn) {
-					const next = nextOAuth();
+					const next = nextRedirect();
 					if (next) return void location.replace(next);
-					loadSites(location.origin, '');
+					void loadSites(start?.api || location.origin, '', fallbackMode);
+					return;
 				}
+				setMode(fallbackMode);
 			}, () => setMode(wantsSignup ? 'cloud-unavailable' : 'remote'));
 	useEffect(() => {
 		if (start?.token) loadSites();
@@ -128,7 +138,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			setCode('');
 			setSetupKey('');
 			setPassword('');
-			const next = nextOAuth();
+			const next = nextRedirect();
 			if (next) return void location.replace(next);
 			const r = await apiFetch<{ sites: SiteInfo[] }>({ api: location.origin, token: '' }, '/api/stats/sites');
 			setApi(location.origin);
@@ -178,7 +188,7 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 				</div>
 			</div>
 
-			{!sites && mode === 'probe' && <p className="text-[13px] text-ink-3" role="status">Checking your API…</p>}
+			{!sites && mode === 'probe' && <p className="text-[13px] text-ink-3" role="status">{hasSession ? 'Loading your sites…' : 'Checking your API…'}</p>}
 			{mode === 'cloud-unavailable' && <a href="/app/" className="btn btn-ledger">Open dashboard</a>}
 
 			{!sites && (mode === 'setup' || mode === 'reset') && (
