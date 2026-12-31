@@ -50,7 +50,7 @@ export function AiCrawlers({ conn, range }: { conn: Connection; range: string })
 			{error && <p className="px-3 text-[13px] text-down" role="alert">{error}</p>}
 			{empty && (
 				<p className="px-3 py-2 text-[13px] text-ink-2">
-					GPTBot, ClaudeBot and PerplexityBot don’t run JavaScript, so no script can see them. Add the few lines of server code from <a className="text-accent hover:underline" href="/docs/#ai-crawlers">the docs</a> and their visits show up here. Revenue from people who arrive from AI answers is already in Sources under “AI Search”.
+					GPTBot, ClaudeBot and PerplexityBot don’t run JavaScript, so no script can see them. Add the few lines of server code from <a className="text-accent hover:underline" href="https://grosslytics.com/docs/#ai-crawlers">the docs</a> and their visits show up here. Revenue from people who arrive from AI answers is already in Sources under “AI Search”.
 				</p>
 			)}
 			{data && !empty && (

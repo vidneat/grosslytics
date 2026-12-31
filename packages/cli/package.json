@@ -1,6 +1,6 @@
 {
   "name": "grosslytics",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Install and update Grosslytics on Cloudflare, and connect the MCP stdio bridge",
   "license": "AGPL-3.0-only",
   "homepage": "https://grosslytics.com",
