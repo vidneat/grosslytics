@@ -107,6 +107,15 @@ export interface SiteInfo {
 	planPaused?: boolean;
 }
 
+/** A payment provider's last verified webhook and last failure (unix seconds) */
+export interface WebhookHealth {
+	gateway: string;
+	lastEventAt: number | null;
+	lastEvent: string | null;
+	lastErrorAt: number | null;
+	lastError: string | null;
+}
+
 type DashQ = { range: DashRange; custom?: DashCustomRange; model: DashModel; mode: DashMode; filters: DashFilter[]; funnelId?: string };
 
 /** `range=…` plus the dates of a custom range, for any stats endpoint. */

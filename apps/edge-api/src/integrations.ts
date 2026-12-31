@@ -173,15 +173,15 @@ function parseConfig(raw: string | null | undefined): IntegrationConfig {
 }
 
 function resolveOAuthApp(env: Bindings, provider: IntegrationProvider, secrets: IntegrationSecrets): { clientId: string; clientSecret: string } | null {
+	// Resolve tenant vs. operator OAuth app credentials as atomic pairs so one side cannot borrow the other's secret.
+	if (secrets.clientId || secrets.clientSecret) {
+		return secrets.clientId && secrets.clientSecret ? { clientId: secrets.clientId, clientSecret: secrets.clientSecret } : null;
+	}
 	if (provider === 'meta_ads') {
-		const clientId = secrets.clientId || env.META_OAUTH_APP_ID || '';
-		const clientSecret = secrets.clientSecret || env.META_OAUTH_APP_SECRET || '';
-		return clientId && clientSecret ? { clientId, clientSecret } : null;
+		return env.META_OAUTH_APP_ID && env.META_OAUTH_APP_SECRET ? { clientId: env.META_OAUTH_APP_ID, clientSecret: env.META_OAUTH_APP_SECRET } : null;
 	}
 	if (provider === 'gsc' || provider === 'google_ads' || provider === 'google_capi') {
-		const clientId = secrets.clientId || env.GOOGLE_OAUTH_CLIENT_ID || '';
-		const clientSecret = secrets.clientSecret || env.GOOGLE_OAUTH_CLIENT_SECRET || '';
-		return clientId && clientSecret ? { clientId, clientSecret } : null;
+		return env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET ? { clientId: env.GOOGLE_OAUTH_CLIENT_ID, clientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET } : null;
 	}
 	return null;
 }
@@ -336,22 +336,34 @@ export async function completeOAuthCallback(
 	const redirectUri = `${origin.replace(/\/$/, '')}/api/integrations/oauth/callback/${provider}`;
 
 	if (provider === 'meta_ads') {
-		const tokenUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
-		tokenUrl.searchParams.set('client_id', app.clientId);
-		tokenUrl.searchParams.set('client_secret', app.clientSecret);
-		tokenUrl.searchParams.set('redirect_uri', redirectUri);
-		tokenUrl.searchParams.set('code', code);
-		const res = await fetchImpl(tokenUrl.href, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
-		const data = (await res.json().catch(() => null)) as { access_token?: string; error?: { message?: string } } | null;
-		if (!res.ok || !data?.access_token) throw new Error(data?.error?.message || `Meta OAuth HTTP ${res.status}`);
+		const res = await fetchImpl('https://graph.facebook.com/v21.0/oauth/access_token', {
+			method: 'POST',
+			redirect: 'manual',
+			signal: AbortSignal.timeout(15_000),
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				client_id: app.clientId,
+				client_secret: app.clientSecret,
+				redirect_uri: redirectUri,
+				code,
+			}),
+		});
+		const data = (await res.json().catch(() => null)) as { access_token?: string } | null;
+		if (!res.ok || !data?.access_token) throw new Error(`Meta OAuth failed (HTTP ${res.status}).`);
 
 		// Exchange short-lived token for a 60-day long-lived user token when available.
-		const llUrl = new URL('https://graph.facebook.com/v21.0/oauth/access_token');
-		llUrl.searchParams.set('grant_type', 'fb_exchange_token');
-		llUrl.searchParams.set('client_id', app.clientId);
-		llUrl.searchParams.set('client_secret', app.clientSecret);
-		llUrl.searchParams.set('fb_exchange_token', data.access_token);
-		const llRes = await fetchImpl(llUrl.href, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+		const llRes = await fetchImpl('https://graph.facebook.com/v21.0/oauth/access_token', {
+			method: 'POST',
+			redirect: 'manual',
+			signal: AbortSignal.timeout(15_000),
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				grant_type: 'fb_exchange_token',
+				client_id: app.clientId,
+				client_secret: app.clientSecret,
+				fb_exchange_token: data.access_token,
+			}),
+		});
 		const llData = (await llRes.json().catch(() => null)) as { access_token?: string } | null;
 		await saveIntegrationSecret(env, db, verifiedSiteId, provider, {
 			...prev,
@@ -371,9 +383,9 @@ export async function completeOAuthCallback(
 				grant_type: 'authorization_code',
 			}),
 		});
-		const data = (await res.json().catch(() => null)) as { refresh_token?: string; access_token?: string; error_description?: string } | null;
+		const data = (await res.json().catch(() => null)) as { refresh_token?: string; access_token?: string } | null;
 		if (!res.ok || (!data?.refresh_token && !data?.access_token)) {
-			throw new Error(data?.error_description || `Google OAuth HTTP ${res.status}`);
+			throw new Error(`Google OAuth failed (HTTP ${res.status}).`);
 		}
 		await saveIntegrationSecret(env, db, verifiedSiteId, provider, {
 			...prev,
@@ -412,7 +424,7 @@ async function getGoogleAccessToken(
 				}),
 			});
 			const data = (await res.json().catch(() => null)) as { access_token?: string; error_description?: string } | null;
-			if (!res.ok || !data?.access_token) throw new Error(data?.error_description || `Google token refresh HTTP ${res.status}`);
+			if (!res.ok || !data?.access_token) throw new Error(`Google token refresh failed (HTTP ${res.status}).`);
 			return data.access_token;
 		}
 	}
@@ -475,7 +487,7 @@ export async function syncGscSite(
 			rows?: Array<{ keys?: string[]; clicks?: number; impressions?: number; position?: number }>;
 			error?: { message?: string };
 		} | null;
-		if (!res.ok) throw new Error(data?.error?.message || `GSC HTTP ${res.status}`);
+		if (!res.ok) throw new Error(`GSC sync failed (HTTP ${res.status}).`);
 
 		const rows = (data?.rows ?? []).filter((r) => r.keys && r.keys.length >= 3);
 		const stmt = db.prepare(
@@ -538,10 +550,7 @@ export async function syncGoogleAdsSpend(
 		const data = (await res.json().catch(() => null)) as Array<{
 			results?: Array<{ segments?: { date?: string }; metrics?: { costMicros?: string | number }; customer?: { currencyCode?: string } }>;
 		}> | { error?: { message?: string } } | null;
-		if (!res.ok) {
-			const msg = !Array.isArray(data) ? data?.error?.message : undefined;
-			throw new Error(msg || `Google Ads HTTP ${res.status}`);
-		}
+		if (!res.ok) throw new Error(`Google Ads sync failed (HTTP ${res.status}).`);
 
 		const targetCur = reportingCurrency(site?.currency ?? 'USD');
 		const usdRates = await loadUsdRates(db);
@@ -600,13 +609,15 @@ export async function syncMetaAdsSpend(
 		url.searchParams.set('time_increment', '1');
 		url.searchParams.set('time_range', JSON.stringify({ since: start, until: end }));
 		url.searchParams.set('limit', '100');
-		url.searchParams.set('access_token', secrets.accessToken);
-		const res = await fetchImpl(url.href, { redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+		const res = await fetchImpl(url.href, {
+			redirect: 'manual',
+			signal: AbortSignal.timeout(15_000),
+			headers: { authorization: `Bearer ${secrets.accessToken}` },
+		});
 		const data = (await res.json().catch(() => null)) as {
 			data?: Array<{ date_start?: string; spend?: string; account_currency?: string }>;
-			error?: { message?: string };
 		} | null;
-		if (!res.ok) throw new Error(data?.error?.message || `Meta Ads HTTP ${res.status}`);
+		if (!res.ok) throw new Error(`Meta Ads sync failed (HTTP ${res.status}).`);
 
 		const targetCur = reportingCurrency(site?.currency ?? 'USD');
 		const usdRates = await loadUsdRates(db);
@@ -647,17 +658,26 @@ export async function syncIntegration(
 	throw new Error(`${provider} sends real-time conversion events automatically and does not need manual sync.`);
 }
 
-/** Daily cron sweep across all enabled GSC, Google Ads, and Meta Ads integrations. */
+/** Daily cron sweep across enabled GSC, Google Ads, and Meta Ads integrations, prioritizing least-recently-synced. */
 export async function runIntegrationSyncs(
 	env: Bindings,
 	db: D1Database = env.DB,
 	fetchImpl: typeof fetch = fetch,
+	allowedSiteIds?: ReadonlySet<string>,
 ): Promise<number> {
 	const { results } = await db
-		.prepare("SELECT site_id, provider FROM site_integrations WHERE enabled = 1 AND provider IN ('gsc', 'google_ads', 'meta_ads') LIMIT 100")
+		.prepare(
+			"SELECT site_id, provider FROM site_integrations WHERE enabled = 1 AND provider IN ('gsc', 'google_ads', 'meta_ads') ORDER BY COALESCE(last_synced_at, 0) ASC, site_id ASC LIMIT 100",
+		)
 		.all<{ site_id: string; provider: IntegrationProvider }>();
+	// shortcut: cap external integration syncs at 25 per cron run to fit Workers Free's 50-subrequest limit; fan out via queue at scale.
+	const MAX_SYNCS_PER_RUN = 25;
 	let ok = 0;
+	let attempted = 0;
 	for (const row of results) {
+		if (allowedSiteIds && !allowedSiteIds.has(row.site_id)) continue;
+		if (attempted >= MAX_SYNCS_PER_RUN) break;
+		attempted++;
 		try {
 			await syncIntegration(env, db, row.site_id, row.provider, 7, fetchImpl);
 			ok++;
@@ -704,7 +724,7 @@ export async function dispatchConversionApis(
 
 	for (const row of rows) {
 		const cfg = parseConfig(row.config_json);
-		const dedupKey = `capi:${row.provider}:${sale.paymentId}`;
+		const dedupKey = `capi:${siteId}:${row.provider}:${sale.paymentId}`;
 		if (row.provider === 'meta_capi') {
 			if (!cfg.pixelId || (!sale.emailHash && !clickByNet.has('fbclid'))) continue;
 			const claimed = await db.prepare(
@@ -719,12 +739,12 @@ export async function dispatchConversionApis(
 				const userData: Record<string, unknown> = {};
 				if (sale.emailHash) userData.em = [sale.emailHash];
 				if (fb) userData.fbc = `fb.1.${fb.captured_at}.${fb.click_id}`;
-				const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.pixelId)}/events?access_token=${encodeURIComponent(secrets.accessToken)}`;
+				const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(cfg.pixelId)}/events`;
 				const res = await fetchImpl(url, {
 					method: 'POST',
 					redirect: 'manual',
 					signal: AbortSignal.timeout(10_000),
-					headers: { 'content-type': 'application/json' },
+					headers: { authorization: `Bearer ${secrets.accessToken}`, 'content-type': 'application/json' },
 					body: JSON.stringify({
 						data: [{
 							event_name: 'Purchase',
@@ -738,8 +758,8 @@ export async function dispatchConversionApis(
 				});
 				const status = res.status;
 				await res.body?.cancel();
-				await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ?')
-					.bind(res.ok ? 'sent' : 'failed', status, dedupKey).run();
+				await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ? AND site_id = ?')
+					.bind(res.ok ? 'sent' : 'failed', status, dedupKey, siteId).run();
 				if (res.ok) sent++;
 			} catch {}
 		} else if (row.provider === 'google_capi') {
@@ -779,8 +799,8 @@ export async function dispatchConversionApis(
 				});
 				const status = res.status;
 				await res.body?.cancel();
-				await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ?')
-					.bind(res.ok ? 'sent' : 'failed', status, dedupKey).run();
+				await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ? AND site_id = ?')
+					.bind(res.ok ? 'sent' : 'failed', status, dedupKey, siteId).run();
 				if (res.ok) sent++;
 			} catch {}
 		}

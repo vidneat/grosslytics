@@ -46,3 +46,12 @@ export async function saveStripeActivity(db: D1Database, siteId: string, kind: '
 	await db.batch(statements);
 	return true;
 }
+
+/** What Stripe has reported as taken back on a charge so far: refunds and lost disputes, or its running total if that is ahead. */
+export async function stripeRefundedCents(db: D1Database, siteId: string, reference: string, charge: string): Promise<number> {
+	const row = await db.prepare(
+		`SELECT MAX(COALESCE(SUM(CASE WHEN kind = 'refund' THEN amount_cents END), 0), COALESCE(MAX(CASE WHEN kind = 'snapshot' THEN amount_cents END), 0)) AS n
+		 FROM stripe_activity WHERE site_id = ? AND reference_id = ? AND charge_id = ?`,
+	).bind(siteId, reference, charge).first<{ n: number }>();
+	return row?.n ?? 0;
+}

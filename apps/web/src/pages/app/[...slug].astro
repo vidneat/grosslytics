@@ -43,15 +43,11 @@ const stripeTotals = [
 				<p slot="fallback" class="px-5 pt-14 text-center text-[13px] text-ink-3" role="status">Loading workspace…</p>
 			</DashboardIsland>
 		)}
-		<p class="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 max-w-7xl px-5 text-center text-[13px]">
-			{demo ? (
-				<>
-					<a href="/share/demo" class="text-ink-2 hover:text-ink hover:underline">Preview public revenue page (/share/demo)</a>
-					<a href="/start/?plan=cloud" class="text-accent hover:underline">Get started with Cloud</a>
-				</>
-			) : (
-				<a href="/app/demo" class="text-ink-2 hover:underline">View sample data</a>
-			)}
-		</p>
+		{demo && (
+			<p class="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 max-w-7xl px-5 text-center text-[13px]">
+				<a href="/share/demo" class="text-ink-2 hover:text-ink hover:underline">Preview public revenue page (/share/demo)</a>
+				<a href="/start/?plan=cloud" class="text-accent hover:underline">Get started with Cloud</a>
+			</p>
+		)}
 	</main>
 </Page>

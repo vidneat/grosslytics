@@ -3,7 +3,7 @@ import { intro, outro, text, password as secret, select, spinner, note, isCancel
 import pc from 'picocolors';
 import { Command } from 'commander';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { apiToml, checkDeployment, databaseId, deployedHost, DIR, download, downloadFree, ensure, guessZone, hashPassword, isHost, loadState, noindex, savedEdition, saveState, secureOrigin, unpack, webToml, wrangler, type InstallState } from './install.js';
@@ -178,9 +178,17 @@ async function deployLocked(opts: InstallOptions, update: boolean) {
 	if (!state.passwordSet) {
 		const apiToken = randomBytes(32).toString('hex');
 		await step('Setting the API key', () => wrangler(['secret', 'put', 'API_TOKEN'], { cwd: api, input: apiToken, quiet: true }));
-		// The hash is hex and $-separated, so it is safe inside the SQL literal.
+		// Pass SQL via a 0600 temp file instead of --command argv so the PBKDF2 hash never appears in process listings.
 		const sql = `INSERT INTO owner_auth (id, password_hash) VALUES (1, '${hashPassword(password)}') ON CONFLICT (id) DO UPDATE SET password_hash = excluded.password_hash, failed_count = 0, locked_until = 0, updated_at = unixepoch();`;
-		await step('Setting your dashboard password', () => wrangler(['d1', 'execute', 'grosslytics-db', '--remote', '--yes', '--command', sql], { quiet: true }));
+		const sqlFile = join(DIR, `.owner-auth-${randomBytes(8).toString('hex')}.sql`);
+		await step('Setting your dashboard password', () => {
+			writeFileSync(sqlFile, sql, { mode: 0o600 });
+			try {
+				wrangler(['d1', 'execute', 'grosslytics-db', '--remote', '--yes', '--file', sqlFile], { quiet: true });
+			} finally {
+				rmSync(sqlFile, { force: true });
+			}
+		});
 		note(`API_TOKEN (save this in your password manager): ${pc.yellow(apiToken)}`, 'API access');
 		state.passwordSet = true;
 		saveState(state);

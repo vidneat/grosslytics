@@ -65,3 +65,25 @@ export async function migrateSiteSecrets(env: Bindings): Promise<void> {
 		.bind(`${prefix}%`).all<{ site_id: string; gateway: PaymentGateway; secret: string }>();
 	for (const row of results) await migrateSiteSecret(env, row.site_id, row.gateway, row.secret);
 }
+
+const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Plain SHA-256 of normalized email; only for transient Meta CAPI `user_data.em` or inner input to `hashSiteIdentity`. */
+export async function sha256Email(email: string): Promise<string> {
+	return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(email.trim().toLowerCase()))));
+}
+
+/** Per-site keyed HMAC-SHA256 for stored buyer hashes so shared-D1 tenants cannot correlate buyers or reverse hashes offline. */
+export async function hashSiteIdentity(env: Pick<Bindings, 'SITE_SECRETS_KEY'>, siteId: string, identityHex: string): Promise<string> {
+	const msg = encoder.encode(`grosslytics:email:v1:${siteId}:${identityHex.toLowerCase()}`);
+	if (hasSiteSecretsKey(env.SITE_SECRETS_KEY)) {
+		const rawKey = Uint8Array.from(env.SITE_SECRETS_KEY!.match(/../g)!, (byte) => Number.parseInt(byte, 16));
+		const key = await crypto.subtle.importKey('raw', rawKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+		return toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, msg)));
+	}
+	return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', msg)));
+}
+
+export async function hashSiteEmail(env: Pick<Bindings, 'SITE_SECRETS_KEY'>, siteId: string, email: string): Promise<string> {
+	return hashSiteIdentity(env, siteId, await sha256Email(email));
+}

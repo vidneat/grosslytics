@@ -95,3 +95,29 @@ test('served click tracker falls back to window.__glv when localStorage is block
 	expect(payloads).toHaveLength(1);
 	expect(payloads[0]).toMatchObject({ vid: 'vid-from-mem', ses: 'ses-from-mem', t: 'click', src: '' });
 });
+
+test('served click tracker ignores clobbered non-script currentScript and cleartext remote data-api', () => {
+	class FakeScript extends ClickElement {}
+	let registered = false;
+	const runWith = (currentScript: unknown) => {
+		registered = false;
+		const globals = {
+			window: {},
+			HTMLScriptElement: FakeScript,
+			document: { currentScript, addEventListener: () => { registered = true; } },
+			navigator: {},
+			localStorage: { getItem: () => 'v1' },
+			sessionStorage: { getItem: () => 's1' },
+			location: { pathname: '/' },
+			Element: ClickElement,
+			getComputedStyle: () => ({ cursor: 'auto' }),
+			fetch: () => Promise.resolve(),
+		};
+		const script = readFileSync(new URL('../../../apps/web/public/c.js', import.meta.url), 'utf8');
+		new Function(...Object.keys(globals), script)(...Object.values(globals));
+	};
+	runWith(new ClickElement('IMG', { 'data-site-id': 'site', 'data-api': 'https://evil.example/api/event' }));
+	expect(registered).toBe(false);
+	runWith(new FakeScript('SCRIPT', { 'data-site-id': 'site', 'data-api': 'http://evil.example/api/event' }));
+	expect(registered).toBe(false);
+});

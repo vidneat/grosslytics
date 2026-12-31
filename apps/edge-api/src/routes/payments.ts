@@ -9,6 +9,7 @@ import { applyPartialRefundEvent, applyPaymentEvent, D1StorageAdapter, loadUsdRa
 import { hashToken, isMaster } from '../auth.js';
 import type { Bindings } from '../env.js';
 import { clientKey, limited } from '../limits.js';
+import { hashSiteEmail, hashSiteIdentity } from '../site-secrets.js';
 import { recordPayment } from './webhooks.js';
 import { dispatchRefundAlert } from '../alerts.js';
 
@@ -20,10 +21,10 @@ export const WRITE_KEY_PREFIX = 'gl_pk_';
 const PaymentApiBody = v.object({
 	siteId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
 	paymentId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160)),
-	amountCents: v.pipe(v.number(), v.integer(), v.minValue(1)),
+	amountCents: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(1_000_000_000_000)),
 	currency: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z]{3}$/)), 'USD'),
-	feeCents: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
-	taxCents: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
+	feeCents: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000_000))),
+	taxCents: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000_000))),
 	gateway: v.optional(v.picklist(PAYMENT_GATEWAYS), 'custom'),
 	visitorId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
 	email: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(320))),
@@ -32,7 +33,7 @@ const PaymentApiBody = v.object({
 	subscriptionId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160))),
 	country: v.optional(v.pipe(v.string(), v.regex(/^[A-Za-z]{2}$/))),
 	city: v.optional(v.pipe(v.string(), v.trim(), v.maxLength(120))),
-	createdAt: v.optional(v.pipe(v.number(), v.integer(), v.minValue(946_684_800))),
+	createdAt: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(946_684_800), v.maxValue(4_102_444_800))),
 });
 
 const RefundApiBody = v.object({
@@ -40,8 +41,8 @@ const RefundApiBody = v.object({
 	paymentId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160)),
 	gateway: v.optional(v.picklist(PAYMENT_GATEWAYS), 'custom'),
 	refundId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(160))),
-	amountCents: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
-	refundedAt: v.optional(v.pipe(v.number(), v.integer(), v.minValue(946_684_800))),
+	amountCents: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(1_000_000_000_000))),
+	refundedAt: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(946_684_800), v.maxValue(4_102_444_800))),
 });
 
 /** Resolves tenant DB and verifies a `gl_pk_` write key (or self-hosted master `API_TOKEN`) for the requested scope. */
@@ -144,7 +145,7 @@ paymentsRoute.post('/refund', async (c) => {
 			amountCents: body.amountCents,
 			refundedAt,
 		});
-		if (result.processed && result.matched) await dispatchRefundAlert(auth.env, body.siteId, body.gateway, body.paymentId).catch(() => {});
+		if (result.processed && result.matched) await dispatchRefundAlert(auth.env, body.siteId, body.gateway, body.paymentId, { id: refundId, amountCents: body.amountCents }).catch(() => {});
 		return c.json(result.processed ? { received: true, refunded: true, partial: !result.fullyRefunded } : { received: true, deduplicated: true });
 	}
 	const result = await applyPaymentEvent(auth.env.DB, {
@@ -158,6 +159,40 @@ paymentsRoute.post('/refund', async (c) => {
 	return c.json(result.processed ? { received: true, refunded: true } : { received: true, deduplicated: true });
 });
 
+const IdentifyApiBody = v.pipe(
+	v.object({
+		siteId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
+		visitorId: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128)),
+		email: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(320))),
+		identityHash: v.optional(v.pipe(v.string(), v.trim(), v.regex(/^[a-fA-F0-9]{64}$/))),
+	}),
+	v.check((b) => Boolean(b.email || b.identityHash), 'Provide email or identityHash.'),
+);
+
+// POST /api/payments/identify - authenticated backend identity stitching for cross-device attribution
+paymentsRoute.post('/identify', async (c) => {
+	if (await limited(c.env.INGEST_SOURCE_LIMITER, `id:${clientKey(c.req.raw)}`)) return c.json({ error: 'Rate limited.' }, 429);
+	const parsed = v.safeParse(IdentifyApiBody, await c.req.json().catch(() => null));
+	if (!parsed.success) return c.json({ error: 'Invalid identify payload.', issues: parsed.issues }, 400);
+	const body = parsed.output;
+	const auth = await authorizeWriteKey(c, body.siteId, 'payments');
+	if (auth instanceof Response) return auth;
+	if (await limited(auth.env.INGEST_SITE_LIMITER, `id:${body.siteId}`)) return c.json({ error: 'Rate limited.' }, 429);
+
+	const identityHash = body.identityHash
+		? await hashSiteIdentity(auth.env, body.siteId, body.identityHash)
+		: await hashSiteEmail(auth.env, body.siteId, body.email!);
+	await auth.env.DB.batch([
+		auth.env.DB.prepare(
+			'INSERT INTO visitor_identities (site_id, identity_hash, visitor_id, linked_at) VALUES (?, ?, ?, unixepoch()) ON CONFLICT DO NOTHING',
+		).bind(body.siteId, identityHash, body.visitorId),
+		auth.env.DB.prepare(
+			'UPDATE visitors SET customer_email_hash = COALESCE(customer_email_hash, ?) WHERE site_id = ? AND visitor_id = ?',
+		).bind(identityHash, body.siteId, body.visitorId),
+	]);
+	return c.json({ identified: true }, 200);
+});
+
 const AiCostItem = v.object({
 	id: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
 	visitorId: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(128))),
@@ -165,11 +200,11 @@ const AiCostItem = v.object({
 	feature: v.optional(v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(64)), 'default'),
 	provider: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(40)),
 	model: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(100)),
-	inputTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)), 0),
-	outputTokens: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)), 0),
-	costMicroUsd: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
-	latencyMs: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0))),
-	createdAt: v.optional(v.pipe(v.number(), v.integer(), v.minValue(946_684_800))),
+	inputTokens: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000)), 0),
+	outputTokens: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000)), 0),
+	costMicroUsd: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000_000))),
+	latencyMs: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(86_400_000))),
+	createdAt: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(946_684_800), v.maxValue(4_102_444_800))),
 });
 
 const AiCostBody = v.object({
@@ -201,10 +236,11 @@ aiCostRoute.post('/', async (c) => {
 	);
 	const batch = await Promise.all(
 		events.map(async (item) => {
-			const emailHash = item.email ? await hashToken(item.email.toLowerCase()) : null;
+			const emailHash = item.email ? await hashSiteEmail(auth.env, siteId, item.email) : null;
 			const costMicroUsd = item.costMicroUsd ?? estimateAiCostMicroUsd(item.model, item.inputTokens, item.outputTokens);
 			return stmt.bind(
-				item.id ?? crypto.randomUUID(),
+				// Scope caller-supplied IDs per site so shared-D1 tenants cannot collide or suppress each other's rows.
+				item.id ? `${siteId.length}:${siteId}:${item.id}` : crypto.randomUUID(),
 				siteId,
 				item.visitorId ?? null,
 				emailHash,

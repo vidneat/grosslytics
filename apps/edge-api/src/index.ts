@@ -4,6 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { isNewerRelease, latestRelease } from '@grosslytics/shared/release';
 import { requireToken } from './auth.js';
 import { requireFooter } from './footer.js';
+import { floodLimit } from './limits.js';
 import { collectRoute, crawlRoute } from './routes/collect.js';
 import { statsRoute } from './routes/stats.js';
 import { webhooksRoute } from './routes/webhooks.js';
@@ -40,6 +41,8 @@ app.get('/api/release', async (c) => {
 	const latest = release && isNewerRelease(release.version, version) ? release.version : null;
 	return c.json({ version, edition, latest }, 200, { 'Cache-Control': release ? 'public, max-age=3600' : 'no-store' });
 });
+
+app.use('/api/*', floodLimit);
 
 app.use('/api/stats/*', bodyLimit({ maxSize: 1024 * 1024 }));
 app.use('/api/mcp/*', bodyLimit({ maxSize: 1024 * 1024 }));

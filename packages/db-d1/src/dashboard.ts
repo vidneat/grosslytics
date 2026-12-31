@@ -488,7 +488,7 @@ export async function queryDashboard(db: D1Database, siteId: string, q: Dashboar
 	const [site, legacyFunnelRow, namedFunnelRows, usdRates] = await Promise.all([
 		db.prepare('SELECT currency, timezone FROM sites WHERE site_id = ?').bind(siteId).first<{ currency: string; timezone: string | null }>(),
 		db.prepare('SELECT steps_json FROM site_funnels WHERE site_id = ?').bind(siteId).first<{ steps_json: string }>().catch(() => null),
-		db.prepare('SELECT id, name, steps_json, is_default FROM site_funnels_v2 WHERE site_id = ? ORDER BY is_default DESC, created_at ASC')
+		db.prepare('SELECT id, name, steps_json, is_default FROM site_funnels_v2 WHERE site_id = ? ORDER BY is_default DESC, created_at ASC, id')
 			.bind(siteId)
 			.all<{ id: string; name: string; steps_json: string; is_default: number }>()
 			.catch(() => ({ results: [] })),

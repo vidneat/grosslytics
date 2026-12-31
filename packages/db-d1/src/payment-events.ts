@@ -94,6 +94,15 @@ export async function applyPaymentEvent(
 		statements.push(`INSERT INTO refund_references (site_id, gateway, reference_id, refunded_at)
 		 SELECT ${site}, ${gateway}, value, json_extract(?1, '$.refundedAt') FROM json_each(?1, '$.references') WHERE ${fresh} ON CONFLICT DO NOTHING`);
 	}
+	// Refunds by amount that arrived before this payment.
+	if (event.payment) statements.push(
+		`INSERT INTO payment_refunds (payment_id, site_id, gateway, refunded_at)
+		 SELECT p.payment_id, p.site_id, p.gateway, MAX(pr.refunded_at) FROM payment_records p
+		 LEFT JOIN payment_audit a USING (site_id, gateway, payment_id) JOIN payment_partial_refunds pr USING (site_id, gateway, payment_id)
+		 WHERE p.site_id = ${site} AND p.gateway = ${gateway} AND p.payment_id = ${paymentId} AND ${fresh}
+		 GROUP BY p.payment_id, p.site_id, p.gateway HAVING SUM(pr.amount_cents) >= COALESCE(MAX(a.charged_cents), MAX(p.gross_amount_cents))
+		 ON CONFLICT DO NOTHING`,
+	);
 	statements.push(
 		`INSERT INTO payment_refunds (payment_id, site_id, gateway, refunded_at)
 		 SELECT p.payment_id, p.site_id, p.gateway, MIN(f.refunded_at) FROM refund_references f
@@ -118,7 +127,7 @@ export async function applyPaymentEvent(
 	};
 }
 
-/** Records a partial refund on any non-Stripe gateway idempotently and flips payment status to refunded once cumulative refunds reach charged amount. */
+/** Records a partial refund on any non-Stripe gateway idempotently, even before its payment arrives (then under the first reference), and flips payment status to refunded once cumulative refunds reach charged amount. */
 export async function applyPartialRefundEvent(
 	db: D1Database,
 	event: {
@@ -153,8 +162,8 @@ export async function applyPartialRefundEvent(
 		`INSERT INTO processed_messages (message_id, attempt_id) SELECT ?2, ?3 ON CONFLICT DO NOTHING`,
 		`SELECT ${fresh} AS processed, ${resolvedPaySql} AS payment_id`,
 		`INSERT INTO payment_partial_refunds (site_id, gateway, refund_id, payment_id, amount_cents, refunded_at)
-		 SELECT ${site}, ${gateway}, json_extract(?1, '$.refundId'), ${resolvedPaySql}, json_extract(?1, '$.amountCents'), json_extract(?1, '$.refundedAt')
-		 WHERE ${fresh} AND ${resolvedPaySql} IS NOT NULL
+		 SELECT ${site}, ${gateway}, json_extract(?1, '$.refundId'), COALESCE(${resolvedPaySql}, json_extract(?1, '$.references[0]')), json_extract(?1, '$.amountCents'), json_extract(?1, '$.refundedAt')
+		 WHERE ${fresh}
 		 ON CONFLICT (site_id, gateway, refund_id) DO NOTHING`,
 		`INSERT INTO payment_refunds (payment_id, site_id, gateway, refunded_at)
 		 SELECT p.payment_id, p.site_id, p.gateway, MAX(pr.refunded_at)
@@ -181,4 +190,29 @@ export async function applyPartialRefundEvent(
 	const matched = !!results[1]?.results[0]?.payment_id;
 	const fullyRefunded = !!results.at(-1)?.results[0]?.fully_refunded;
 	return { processed, matched, fullyRefunded };
+}
+
+/** Takes back one refund or chargeback written by applyPartialRefundEvent with its refundId as event id, such as a dispute the merchant won. Safe to repeat. */
+export async function reverseRefund(db: D1Database, siteId: string, gateway: PaymentGateway, refundId: string): Promise<boolean> {
+	const payment = '(SELECT payment_id FROM payment_partial_refunds WHERE site_id = ?1 AND gateway = ?2 AND refund_id = ?3)';
+	const results = await db.batch([
+		// The payment stays refunded if the provider also reported a full refund, or its other refunds still cover it.
+		db.prepare(
+			`UPDATE payment_records AS p SET status = 'succeeded'
+			 WHERE p.site_id = ?1 AND p.gateway = ?2 AND p.status = 'refunded' AND p.payment_id = ${payment}
+			 AND NOT EXISTS (SELECT 1 FROM refund_references f LEFT JOIN payment_references r ON r.site_id = f.site_id AND r.gateway = f.gateway AND r.reference_id = f.reference_id
+			   WHERE f.site_id = ?1 AND f.gateway = ?2 AND COALESCE(r.payment_id, f.reference_id) = p.payment_id)
+			 AND COALESCE((SELECT SUM(amount_cents) FROM payment_partial_refunds o WHERE o.site_id = ?1 AND o.gateway = ?2 AND o.payment_id = p.payment_id AND o.refund_id != ?3), 0)
+			   < COALESCE((SELECT charged_cents FROM payment_audit a WHERE a.site_id = ?1 AND a.gateway = ?2 AND a.payment_id = p.payment_id), p.gross_amount_cents)`,
+		).bind(siteId, gateway, refundId),
+		db.prepare(
+			`DELETE FROM payment_refunds WHERE site_id = ?1 AND gateway = ?2 AND payment_id = ${payment}
+			 AND EXISTS (SELECT 1 FROM payment_records p WHERE p.site_id = ?1 AND p.gateway = ?2 AND p.payment_id = payment_refunds.payment_id AND p.status = 'succeeded')`,
+		).bind(siteId, gateway, refundId),
+		// Forget the receipt too, so losing a later stage of the dispute counts again.
+		db.prepare(`DELETE FROM processed_messages WHERE message_id = ?4 AND ${payment} IS NOT NULL`)
+			.bind(siteId, gateway, refundId, `webhook:${siteId}:${gateway}:partial:${refundId}`),
+		db.prepare('DELETE FROM payment_partial_refunds WHERE site_id = ?1 AND gateway = ?2 AND refund_id = ?3 RETURNING refund_id').bind(siteId, gateway, refundId),
+	]);
+	return !!results.at(-1)?.results.length;
 }

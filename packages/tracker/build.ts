@@ -59,7 +59,7 @@ const brotliBytes = brotliCompressSync(code, {
 console.log(`Tracker raw: ${(rawBytes / 1024).toFixed(2)} KB (${rawBytes} bytes)`);
 console.log(`Tracker Brotli: ${(brotliBytes / 1024).toFixed(2)} KB (${brotliBytes} bytes)`);
 
-// Keep the published tracker size compact (~2.3 KB Brotli with click-ID, cross-domain, identify & storage fallback).
+// Keep the published tracker size compact (~2.3 KB at maximum Brotli, ~2.7 KB as Cloudflare serves it, with click-ID, cross-domain, identify & storage fallback).
 const MAX_BROTLI_BYTES = 2400;
 if (brotliBytes > MAX_BROTLI_BYTES) {
 	console.error(`❌ Tracker exceeds ${MAX_BROTLI_BYTES} bytes limit: ${brotliBytes} bytes`);

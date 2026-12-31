@@ -27,6 +27,7 @@ test('fees: calculates Stripe and Razorpay accurately', () => {
 	expect(calculateGatewayFee('stripe', 85000, 'INR', { INR: 85 })).toBe(5015); // ₹25.50 ($0.30) + 2.9% of ₹850 (₹24.65)
 	expect(calculateGatewayFee('lemonsqueezy', 10000)).toBe(550); // 5% + $0.50
 	expect(calculateGatewayFee('creem', 10000)).toBe(430); // 3.9% + $0.40
+	expect(calculateGatewayFee('kelviq', 10000)).toBe(390); // 3.5% + $0.40
 	expect(calculateGatewayFee('custom', 10000)).toBe(0);
 
 	// Email masking
@@ -101,4 +102,11 @@ test('money: converts multi-currency and zero-decimal minor units accurately', (
 	expect(formatMinorDecimal(1234, 'USD')).toBe('12.34');
 	expect(formatMinorDecimal(1500, 'JPY')).toBe('1500');
 	expect(() => convertMinor(100, 'XYZ', 'USD')).toThrow('Unsupported payment currency');
+});
+
+test('privacy: analyticsPath redacts JWTs and prefixed secrets without mangling blog slugs', async () => {
+	const { analyticsPath } = await import('./privacy.js');
+	expect(analyticsPath('/auth/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.sig123')).toBe('/auth/:redacted');
+	expect(analyticsPath('/cb/sk-proj-abcDEF1234567890_xyz')).toBe('/cb/:redacted');
+	expect(analyticsPath('/blog/how-to-track-stripe-revenue-in-cloudflare')).toBe('/blog/how-to-track-stripe-revenue-in-cloudflare');
 });

@@ -48,6 +48,7 @@ export const WEBHOOK_GATEWAYS = [
 	'cashfree',
 	'revenuecat',
 	'dodo',
+	'kelviq',
 	'lemonsqueezy',
 	'creem',
 ] as const;

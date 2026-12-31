@@ -86,6 +86,7 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			if (!raw) return new Response('Unauthorized', { status: 401 });
 			const grant = JSON.parse(raw) as LiveGrant;
 			if (!(await liveAuthorized(this.env, grant))) return new Response('Unauthorized', { status: 401 });
+			if (this.ctx.getWebSockets().length >= 50) return new Response('Too many live connections', { status: 429 });
 			this.authCache.set(JSON.stringify(grant), Date.now() + AUTH_CACHE_MS);
 			const pair = new WebSocketPair();
 			const [client, server] = [pair[0], pair[1]];
@@ -330,6 +331,11 @@ export class SiteLiveHub extends DurableObject<Bindings> {
 			return false;
 		}));
 		return sockets.filter((_, index) => allowed[index]);
+	}
+
+	webSocketMessage(ws: WebSocket): void {
+		// Live presence feed is server-push only; close clients sending unexpected/flooded frames.
+		try { ws.close(1008, 'Client messages not accepted'); } catch {}
 	}
 
 	private async broadcast(msg: LiveUpdate, fresh: boolean): Promise<void> {

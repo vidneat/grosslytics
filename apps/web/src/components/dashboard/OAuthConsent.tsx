@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 
 type AuthInfo =
-	| { authenticated: false; clientName: string; scope: string }
+	| { authenticated: false; clientName: string; redirectUri: string; scope: string }
 	| {
 		authenticated: true;
 		clientName: string;
+		redirectUri: string;
 		scope: string;
 		canWrite?: boolean;
 		email: string;
@@ -16,6 +17,16 @@ type AuthInfo =
 		subscriptionRequired: boolean;
 		sites: Array<{ id: string; domain: string }>;
 	};
+
+function describeRedirect(raw: string): { display: string; remoteHttps: boolean } {
+	try {
+		const u = new URL(raw);
+		const remoteHttps = u.protocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+		return { display: u.protocol === 'https:' || u.protocol === 'http:' ? `${u.origin}${u.pathname}` : raw, remoteHttps };
+	} catch {
+		return { display: raw, remoteHttps: true };
+	}
+}
 
 export function OAuthConsent() {
 	const [info, setInfo] = useState<AuthInfo | null>(null);
@@ -30,9 +41,6 @@ export function OAuthConsent() {
 				if (!res.ok) throw new Error(data.error_description || data.error || 'Invalid OAuth request.');
 				const parsed = data as AuthInfo;
 				setInfo(parsed);
-				if (parsed.authenticated && parsed.canWrite && parsed.scope.split(/\s+/).includes('mcp:write')) {
-					setAllowWrite(true);
-				}
 			})
 			.catch((err: Error) => setError(err.message));
 	}, []);
@@ -85,19 +93,33 @@ export function OAuthConsent() {
 			{error && <p className="mt-4 rounded-xl bg-down/10 px-3.5 py-2.5 text-[13px] text-down" role="alert">{error}</p>}
 			{!error && !info && <p className="mt-4 text-[13.5px] text-ink-2">Checking authorization request…</p>}
 
-			{info && !info.authenticated && (
-				<div className="mt-5 space-y-4">
-					<p className="text-[14px] text-ink-2">
-						<strong className="font-semibold text-ink">{info.clientName}</strong> wants read-only access to your Grosslytics analytics (<code className="font-mono text-[12px]">{info.scope}</code>). Sign in to review and approve.
-					</p>
-					<a href={signInHref} className="btn btn-primary w-full justify-center">Sign in to Grosslytics</a>
-				</div>
-			)}
+			{info && !info.authenticated && (() => {
+				const dest = describeRedirect(info.redirectUri);
+				const wantsWrite = info.scope.split(/\s+/).includes('mcp:write');
+				return (
+					<div className="mt-5 space-y-4">
+						<p className="text-[14px] text-ink-2">
+							<strong className="font-semibold text-ink">{info.clientName}</strong> wants {wantsWrite ? 'read & write' : 'read-only'} access to your Grosslytics analytics (<code className="font-mono text-[12px]">{info.scope}</code>). Sign in to review and approve.
+						</p>
+						<p className="rounded-xl bg-band px-3 py-2 text-[12px] text-ink-2">
+							Redirects to: <code className="break-all font-mono text-ink">{dest.display}</code>
+							{dest.remoteHttps && <span className="mt-1 block text-down">External HTTPS callback — verify you trust this host before signing in.</span>}
+						</p>
+						<a href={signInHref} className="btn btn-primary w-full justify-center">Sign in to Grosslytics</a>
+					</div>
+				);
+			})()}
 
-			{info && info.authenticated && (
+			{info && info.authenticated && (() => {
+				const dest = describeRedirect(info.redirectUri);
+				return (
 				<div className="mt-5 space-y-4 text-[13.5px]">
 					<p className="text-ink-2">
 						<strong className="font-semibold text-ink">{info.clientName}</strong> is requesting MCP access for <strong className="font-medium text-ink">{info.email}</strong>.
+					</p>
+					<p className="rounded-xl bg-band px-3 py-2 text-[12px] text-ink-2">
+						Authorization code destination: <code className="break-all font-mono text-ink">{dest.display}</code>
+						{dest.remoteHttps && <span className="mt-1 block text-down">Unverified external HTTPS client — client names are self-declared; only approve if you recognize this destination domain.</span>}
 					</p>
 					<div className="rounded-xl bg-band p-3.5 text-[13px]">
 						<p className="font-medium text-ink">Permissions ({allowWrite && info.canWrite ? 'mcp:read mcp:write' : 'mcp:read'})</p>
@@ -144,7 +166,8 @@ export function OAuthConsent() {
 						</div>
 					)}
 				</div>
-			)}
+				);
+			})()}
 		</section>
 	);
 }

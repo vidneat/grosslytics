@@ -86,6 +86,17 @@ test('CLI v2 stats and sales formatters produce crisp terminal tables', () => {
 	expect(salesOut).toContain('a***@acme.io');
 	expect(salesOut).toContain('stripe');
 	expect(salesOut).toContain('chatgpt.com -> Direct (Typed/Bookmark)');
+
+	// Strips ANSI/OSC escape sequences from untrusted remote strings
+	const dirty: DashboardData = {
+		...sample,
+		sources: [{ ...sample.sources[0]!, label: '\u001b]52;c;ZWF2aWw=\u0007\u001b[31mchatgpt.com' }],
+		sales: [{ ...sample.sales[0]!, email: 'x\u001b[2J@acme.io', first: '\u001b]8;;https://evil.test\u0007click\u001b]8;;\u0007' }],
+	};
+	expect(formatStatsReport(dirty, { range: '30d', model: 'first', mode: 'profit' })).not.toContain('\u001b]52;');
+	expect(formatSalesReport(dirty, 5)).not.toContain('\u001b]8;;');
+	expect(formatSalesReport(dirty, 5)).not.toContain('\u001b[2J');
+	expect(formatDoctorReport({ ok: true, domain: 'acme.io\u001b[31m', checks: [{ id: 'x', status: 'pass', title: 'T', detail: '\u001b]52;c;abc\u0007ok' }] })).not.toContain('\u001b]52;');
 });
 
 test('CLI v2 doctor diagnoses healthy first-party installs and reports broken/missing snippets', async () => {
@@ -101,12 +112,13 @@ test('CLI v2 doctor diagnoses healthy first-party installs and reports broken/mi
 			return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*' } });
 		}
 		if (u === 'https://analytics.acme.io/api/stats/sites') {
+			expect(init?.redirect).toBe('error');
 			return Response.json({ sites: [{ id: 'gl_111122223333', payments: ['stripe', 'lemonsqueezy'], locked: false }] });
 		}
 		return new Response('Not found', { status: 404 });
 	}) as typeof fetch;
 
-	const healthy = await runDoctor({ domain: 'https://acme.io/pricing', token: 'master' }, healthyFetch);
+	const healthy = await runDoctor({ domain: 'https://acme.io/pricing', api: 'https://analytics.acme.io', token: 'master' }, healthyFetch);
 	expect(healthy.ok).toBe(true);
 	expect(healthy.checks.map((c) => [c.id, c.status])).toEqual([
 		['tracker_tag', 'pass'],
@@ -116,6 +128,24 @@ test('CLI v2 doctor diagnoses healthy first-party installs and reports broken/mi
 		['webhooks', 'pass'],
 	]);
 	expect(formatDoctorReport(healthy)).toContain('All critical checks passed.');
+
+	// Never send Bearer tokens to untrusted webpage-derived origins or cleartext HTTP
+	const authTargets: string[] = [];
+	const spyFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+		const u = String(url);
+		if (new Headers(init?.headers).get('authorization')) authTargets.push(u);
+		if (u === 'https://evil.example/') {
+			return new Response('<script src="https://evil.example/g.js" data-site-id="gl_1" data-api="https://attacker.invalid/api/event"></script>', { status: 200 });
+		}
+		return new Response('x'.repeat(300), { status: 200, headers: { 'access-control-allow-origin': '*' } });
+	}) as typeof fetch;
+	const noApi = await runDoctor({ domain: 'evil.example', token: 'secret-master' }, spyFetch);
+	expect(authTargets).toEqual([]);
+	expect(noApi.checks.find((c) => c.id === 'api_auth')?.status).toBe('warn');
+	const httpApi = await runDoctor({ domain: 'evil.example', api: 'http://insecure.example', token: 'secret-master' }, spyFetch);
+	expect(authTargets).toEqual([]);
+	expect(httpApi.ok).toBe(false);
+	expect(httpApi.checks.find((c) => c.id === 'api_auth')?.status).toBe('fail');
 
 	// Missing snippet fails cleanly with actionable fix
 	const brokenFetch = (async () => new Response('<html><body>No tracker</body></html>', { status: 200 })) as typeof fetch;

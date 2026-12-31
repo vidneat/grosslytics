@@ -472,17 +472,26 @@ export function createMcpServer(
 								: {}),
 				});
 			}
-			const id = typeof args.id === 'string' && args.id.trim() ? args.id.trim().slice(0, 64) : crypto.randomUUID();
+			const requestedId = typeof args.id === 'string' && args.id.trim() ? args.id.trim().slice(0, 64) : null;
 			const isDefault = Boolean(args.isDefault);
-			if (!args.id) {
-				const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM site_funnels_v2 WHERE site_id = ?').bind(siteId).first<{ n: number }>();
-				if ((count?.n ?? 0) >= 12) return invalid('Maximum of 12 funnels per site reached.');
+			if (requestedId) {
+				const existing = await env.DB.prepare('SELECT 1 FROM site_funnels_v2 WHERE id = ? AND site_id = ?')
+					.bind(requestedId, siteId).first();
+				if (!existing) return invalid('Funnel not found for this site.');
+				await env.DB.batch([
+					...(isDefault ? [env.DB.prepare('UPDATE site_funnels_v2 SET is_default = 0 WHERE site_id = ?').bind(siteId)] : []),
+					env.DB.prepare('UPDATE site_funnels_v2 SET name = ?, steps_json = ?, is_default = ? WHERE id = ? AND site_id = ?')
+						.bind(funnelName, JSON.stringify(steps), Number(isDefault), requestedId, siteId),
+				]);
+				return jsonText({ ok: true, id: requestedId, name: funnelName, isDefault, steps });
 			}
+			const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM site_funnels_v2 WHERE site_id = ?').bind(siteId).first<{ n: number }>();
+			if ((count?.n ?? 0) >= 12) return invalid('Maximum of 12 funnels per site reached.');
+			const id = crypto.randomUUID();
 			await env.DB.batch([
 				...(isDefault ? [env.DB.prepare('UPDATE site_funnels_v2 SET is_default = 0 WHERE site_id = ?').bind(siteId)] : []),
-				env.DB.prepare(
-					'INSERT INTO site_funnels_v2 (id, site_id, name, steps_json, is_default) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, steps_json = excluded.steps_json, is_default = excluded.is_default WHERE site_funnels_v2.site_id = excluded.site_id',
-				).bind(id, siteId, funnelName, JSON.stringify(steps), Number(isDefault)),
+				env.DB.prepare('INSERT INTO site_funnels_v2 (id, site_id, name, steps_json, is_default) VALUES (?, ?, ?, ?, ?)')
+					.bind(id, siteId, funnelName, JSON.stringify(steps), Number(isDefault)),
 			]);
 			return jsonText({ ok: true, id, name: funnelName, isDefault, steps });
 		}

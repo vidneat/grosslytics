@@ -62,14 +62,14 @@ import {
 	summarizeAiSearch,
 } from './attribution-story';
 import { Heatmap, MainChart, Milestones, MiniBars, ProfitBridge, type Point } from './charts';
-import { ApiTokens, CloudBilling, Connect, FooterGate, InstallSnippet, PaymentWebhooks } from './connect';
+import { ApiTokens, CloudBilling, Connect, FooterGate, InstallSnippet, PaymentWebhooks, SetupChecklist } from './connect';
 import { isReleaseTag, RELEASES_URL } from '@grosslytics/shared/release';
 import { buildDemo, DEMO_NOW, flag, journeyFor, type Dimension, type Filter, type Metric, type Mode, type Model, type Range } from './demo';
 import { ATTRIBUTION_REASONS, gatewayLabel, JourneyDrawer, LiveFeed } from './live';
 import { AdSpendCsv, AiConfigCard, AiCrawlers, AlertsManager, AnomalyBanner, ClickMap, GscImportCard, IntegrationsCard, PaymentsApiKeys, SearchKeywordsPanel, StripeAuditExport, StripeImport } from './extras';
 import { AiAnalystDrawer } from './AiAnalystDrawer';
 import { ShareCardStudio, type ShareStudioRequest } from './ShareCardStudio';
-import { BarList, CurrencyContext, Delta, Panel, SourceIcon, compact, downloadCsv, num, useMoney, type ListRow } from './ui';
+import { agoText, BarList, CurrencyContext, Delta, Panel, SourceIcon, compact, downloadCsv, num, useMoney, type ListRow } from './ui';
 
 const MODELS = [
 	{ id: 'first', label: 'First touch' },
@@ -287,9 +287,9 @@ const DIM_LABEL: Record<Dimension, string> = {
 
 type Source = 'demo' | 'api';
 
-function Segmented<T extends string>(props: { label: string; value: T; options: ReadonlyArray<{ id: T; label: string }>; onChange: (v: T) => void }) {
+function Segmented<T extends string>(props: { label: string; value: T; options: ReadonlyArray<{ id: T; label: string }>; onChange: (v: T) => void; className?: string }) {
 	return (
-		<div className="seg" role="group" aria-label={props.label}>
+		<div className={`seg ${props.className ?? ''}`} role="group" aria-label={props.label}>
 			{props.options.map((o) => (
 				<button key={o.id} type="button" aria-pressed={props.value === o.id} onClick={() => props.onChange(o.id)}>
 					{o.label}
@@ -299,13 +299,24 @@ function Segmented<T extends string>(props: { label: string; value: T; options: 
 	);
 }
 
+/** Segmented control that becomes a dropdown on phones, where its options don't fit on one line. */
+function Choice<T extends string>(props: Parameters<typeof Segmented<T>>[0]) {
+	return (
+		<>
+			<select className="btn-ledger min-w-0 flex-[1_1_40%] !py-1.5 !text-[12.5px] sm:hidden" aria-label={props.label} value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
+				{props.options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+			</select>
+			<Segmented {...props} className="max-sm:hidden" />
+		</>
+	);
+}
+
 const bucketLabel = (t: number, step: number, timeZone: string) =>
 	step < 86400
 		? new Date(t * 1000).toLocaleTimeString('en-US', { hour: 'numeric', timeZone })
 		: new Date(t * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone });
 
 const timeZones = (current: string) => [...new Set(['UTC', current, ...Intl.supportedValuesOf('timeZone')])];
-const agoText = (s: number) => (s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`);
 
 /** Parse URL search params into initial dashboard query settings for shareable deep links. */
 function readUrlState(): { range?: Range; custom?: DashCustomRange; model?: Model; mode?: Mode; filters: Filter[] } {
@@ -639,6 +650,14 @@ function Workspace(props: {
 	const [studioOpen, setStudioOpen] = useState(false);
 	const [askOpen, setAskOpen] = useState(false);
 	const [editingFunnel, setEditingFunnel] = useState(false);
+	const setupDismissKey = conn ? `gl_setup_dismissed_${conn.siteId}` : '';
+	const [setupDismissed, setSetupDismissed] = useState(() => {
+		try {
+			return typeof localStorage !== 'undefined' && !!setupDismissKey && localStorage.getItem(setupDismissKey) === '1';
+		} catch {
+			return false;
+		}
+	});
 
 	const openStudio = useCallback((req?: ShareStudioRequest) => {
 		setStudioReq(req ?? null);
@@ -916,7 +935,19 @@ function Workspace(props: {
 	const full = variant === 'full';
 	const isOwner = source === 'api';
 	const now = d.live ? Date.now() / 1000 : DEMO_NOW;
-	const empty = isOwner && t.visitors === 0 && d.sales.length === 0 && filters.length === 0;
+	const hasVisits = t.visitors > 0 || (live.online ?? 0) > 0 || live.entries.length > 0;
+	const hasPayments = (props.payments?.length ?? 0) > 0 || d.sales.length > 0 || d.ltv.length > 0;
+	const showSetup = isOwner && !!conn && filters.length === 0 && !setupDismissed && (!hasVisits || !hasPayments);
+	const openSettingsSection = (id: string) => {
+		setView('settings');
+		requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }));
+	};
+	const dismissSetup = () => {
+		setSetupDismissed(true);
+		try {
+			if (setupDismissKey) localStorage.setItem(setupDismissKey, '1');
+		} catch {}
+	};
 	const directMax = Math.max(0.01, ...d.direct.map((r) => r.share));
 
 	const addNote = async () => {
@@ -992,7 +1023,9 @@ function Workspace(props: {
 			<AiConfigCard conn={conn} />
 			<IntegrationsCard conn={conn} onSynced={() => setRefresh((r) => r + 1)} />
 			<GscImportCard conn={conn} onImported={() => setRefresh((r) => r + 1)} />
-			<StripeImport conn={conn} onDone={() => setRefresh((r) => r + 1)} />
+			<div id="settings-stripe-import" className="scroll-mt-20">
+				<StripeImport conn={conn} onDone={() => setRefresh((r) => r + 1)} />
+			</div>
 			<AdSpendCsv conn={conn} onSaved={() => setRefresh((r) => r + 1)} />
 			<Panel title="Chart notes" icon={<StickyNote size={15} />}>
 				{ownNotes.length === 0 && <p className="px-3 pb-2 text-[13px] text-ink-3">No notes in this period. Add one with “Add note” above the chart.</p>}
@@ -1029,8 +1062,8 @@ function Workspace(props: {
 	return (
 		<CurrencyContext.Provider value={d.currency}>
 			<div className="text-ink">
-				{/* Toolbar: solid bg-canvas sticky bar on /app, ledger bar on /share & homepage preview */}
-				<div className={page ? 'sticky top-12 z-40 border-b border-line bg-canvas' : ''}>
+				{/* Toolbar: solid bg-canvas bar on /app (sticky except on phones, where it would cover the data), ledger bar on /share & homepage preview */}
+				<div className={page ? 'relative z-40 border-b border-line bg-canvas sm:sticky sm:top-12' : ''}>
 					<div className={`flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between ${page ? 'mx-auto max-w-7xl px-5 py-3' : 'ledger-panel px-4 py-3'}`}>
 						<div className="flex flex-wrap items-center gap-2.5">
 							<span className="flex items-center gap-2 text-[15px] font-semibold">
@@ -1087,8 +1120,8 @@ function Workspace(props: {
 						</div>
 
 						<div className="flex flex-wrap items-center gap-2">
-							<Segmented label="Attribution model" value={model} options={MODELS} onChange={setAttributionModel} />
-							<Segmented label="Revenue" value={mode} options={MODES} onChange={setRevenueMode} />
+							<Choice label="Attribution model" value={model} options={MODELS} onChange={setAttributionModel} />
+							<Choice label="Revenue" value={mode} options={MODES} onChange={setRevenueMode} />
 							<Segmented label="Date range" value={range} options={RANGES} onChange={setDateRange} />
 							<CustomRange value={custom} onApply={(from, to) => setDateRange('custom', { from, to })} />
 							{full && !isPublicView && view === 'dashboard' && isOwner && conn && (
@@ -1165,15 +1198,18 @@ function Workspace(props: {
 										: 'This filtered view shows net revenue because ad spend is recorded by source.'}
 								</p>
 							)}
-							{empty && conn && <InstallSnippet siteId={conn.siteId} api={conn.api} />}
-							{empty && conn && (
-								<p className="px-2 text-[13px] text-ink-2">
-									Next, connect your payment provider in{' '}
-									<button type="button" className="text-accent hover:underline" onClick={() => setView('settings')}>
-										Settings
-									</button>{' '}
-									so sales are matched to visitors.
-								</p>
+							{showSetup && conn && (
+								<SetupChecklist
+									siteId={conn.siteId}
+									domain={site}
+									api={conn.api}
+									hasVisits={hasVisits}
+									hasPayments={hasPayments}
+									awaitingSale={d.sales.length === 0 && d.ltv.length === 0}
+									onOpenPayments={() => openSettingsSection('settings-payments')}
+									onOpenStripeImport={() => openSettingsSection('settings-stripe-import')}
+									onDismiss={dismissSetup}
+								/>
 							)}
 
 							{isOwner && conn && <AnomalyBanner conn={conn} />}
@@ -1252,8 +1288,8 @@ function Workspace(props: {
 
 							{/* Primary Ledger: Asymmetric KPI header + MainChart + optional Live stream */}
 							<div className="grid gap-5 lg:grid-cols-12">
-								<section className={`ledger-panel overflow-hidden ${showLive ? 'lg:col-span-8' : 'lg:col-span-12'}`} aria-label="Overview">
-									{/* Architectural ledger KPI bar — revenue gets primary editorial hierarchy, zero decorative sparklines */}
+								<section className={`ledger-panel @container overflow-hidden ${showLive ? 'lg:col-span-8' : 'lg:col-span-12'}`} aria-label="Overview">
+									{/* Architectural ledger KPI bar — revenue gets primary editorial hierarchy, zero decorative sparklines. One row when the panel is wide enough, otherwise two (3+3, 2+2+2) */}
 									<div className="grid grid-cols-2 gap-px border-b border-line bg-line md:grid-cols-6" role="tablist" aria-label="Chart metric">
 										{/* Hero Revenue Ledger Cell */}
 										<button
@@ -1261,7 +1297,7 @@ function Workspace(props: {
 											role="tab"
 											aria-selected={metric === 'revenue'}
 											onClick={() => setMetric('revenue')}
-											className={`relative col-span-2 px-5 py-4 text-left transition-colors ${
+											className={`relative col-span-2 px-5 py-4 text-left md:col-span-3 md:@min-[50rem]:col-span-2 transition-colors ${
 												metric === 'revenue' ? 'bg-card' : 'bg-card/70 hover:bg-card'
 											}`}
 										>
@@ -1326,7 +1362,7 @@ function Workspace(props: {
 													role="tab"
 													aria-selected={on}
 													onClick={() => setMetric(k.id)}
-													className={`relative px-4 py-4 text-left transition-colors ${on ? 'bg-card' : 'bg-card/70 hover:bg-card'}`}
+													className={`relative px-4 py-4 text-left transition-colors md:@min-[50rem]:col-span-1 ${k.id === 'visitors' ? 'md:col-span-3' : 'md:col-span-2'} ${on ? 'bg-card' : 'bg-card/70 hover:bg-card'}`}
 												>
 													{on && <span className="absolute inset-x-0 bottom-0 h-[2.5px] bg-accent" aria-hidden="true" />}
 													<span className="flex items-center gap-1.5 font-mono text-xs font-medium uppercase tracking-[0.06em] text-ink-3">
@@ -1343,7 +1379,7 @@ function Workspace(props: {
 										})}
 
 										{/* Whole-period engagement readings */}
-										<div className="flex flex-col justify-between bg-band/40 px-4 py-3.5 max-md:col-span-2 max-md:flex-row max-md:gap-6">
+										<div className="flex flex-col justify-between bg-band/40 px-4 py-3.5 md:col-span-2 md:@min-[50rem]:col-span-1">
 											<div title="Visits that saw one page and reached no goal">
 												<span className="flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.05em] text-ink-3">
 													<Undo2 size={10} aria-hidden="true" />
@@ -1354,7 +1390,7 @@ function Workspace(props: {
 													<Delta now={t.bounce} before={d.prev.bounce} goodWhenUp={false} />
 												</span>
 											</div>
-											<div className="border-t border-line pt-2 max-md:border-t-0 max-md:pt-0" title="Average time actively reading per visit">
+											<div className="border-t border-line pt-2" title="Average time actively reading per visit">
 												<span className="flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.05em] text-ink-3">
 													<Timer size={10} aria-hidden="true" />
 													Read time
@@ -1507,7 +1543,9 @@ function Workspace(props: {
 									]}
 									tab={tabs.pages}
 									onTab={setTab('pages')}
-									action={full && exportButton(`pages (${tabs.pages})`, () => exportRows(`${tabs.pages}-pages`, pageRows))}
+									action={full && exportButton(`pages (${tabs.pages})`, () => tabs.pages === 'exit'
+										? downloadCsv(fileName('exit-pages'), [['exit-pages', 'visitors'], ...pageRows.map((r) => [r.label, r.visitors])])
+										: exportRows(`${tabs.pages}-pages`, pageRows))}
 								>
 									<p className="px-3 pb-2 text-[12px] text-ink-3">
 										{tabs.pages === 'top'
@@ -1524,6 +1562,7 @@ function Workspace(props: {
 										onPick={tabs.pages === 'top' ? pick('page') : undefined}
 										active={activeOf('page')}
 										showIcons={false}
+										visitorsOnly={tabs.pages === 'exit'}
 									/>
 								</Panel>
 							</div>

@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { DashboardQuerySchema } from '@grosslytics/shared/schemas';
 import { isTimeZone } from '@grosslytics/shared/attribution';
 import { D1StorageAdapter, loadUsdRates, queryDashboard, siteRange } from '@grosslytics/db-d1';
-import { DASH_DIMENSIONS, DASH_RANGES, MAX_FUNNEL_STEPS, RETENTION_DAYS, type DashCustomRange, type DashFilter, type DashRange } from '@grosslytics/shared/dashboard';
+import { DASH_DIMENSIONS, DASH_RANGES, DEFAULT_FUNNEL_STEPS, MAX_FUNNEL_STEPS, RETENTION_DAYS, type DashCustomRange, type DashFilter, type DashRange } from '@grosslytics/shared/dashboard';
 import { MAX_CUSTOM_DAYS } from '@grosslytics/shared/attribution';
 import { analyticsPath } from '@grosslytics/shared/privacy';
 import type { AttributionModel } from '@grosslytics/shared/types';
@@ -15,7 +15,8 @@ import { formatMinorDecimal, isSupportedCurrency, REPORTING_CURRENCIES } from '@
 import { FOOTER_SNIPPET, WEBHOOK_GATEWAYS } from '@grosslytics/shared/constants';
 import { extractPayment, recordPayment } from './webhooks.js';
 import { footerRequired, verifyFooter } from '../footer.js';
-import { isDnsHostname } from '../domains.js';
+import { isDnsHostname, resolvesPublicly } from '../domains.js';
+import { limited } from '../limits.js';
 import { decryptSiteSecret, encryptSiteSecret, hasSiteSecretsKey } from '../site-secrets.js';
 import { saveStripeActivity } from '../stripe-revenue.js';
 import { ALERT_CHANNELS, ALERT_EVENTS, dispatchTestAlert, validateAlertTarget } from '../alerts.js';
@@ -258,7 +259,7 @@ function normalizeFunnelSteps(rawSteps: v.InferOutput<typeof FunnelStepSchema>[]
 	}));
 }
 
-// POST /api/stats/sites/:id/funnel {steps} - save custom sequential funnel steps (empty array resets to default)
+// POST /api/stats/sites/:id/funnel {steps} - save the funnel the dashboard shows (empty array resets to default)
 statsRoute.post('/sites/:id/funnel', async (c) => {
 	const parsed = v.safeParse(FunnelBody, await c.req.json().catch(() => null));
 	if (!parsed.success) return c.json({ error: `Define between 2 and ${MAX_FUNNEL_STEPS} funnel steps, or pass an empty list to reset.` }, 400);
@@ -266,6 +267,11 @@ statsRoute.post('/sites/:id/funnel', async (c) => {
 	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(id).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
 	const steps = normalizeFunnelSteps(parsed.output.steps);
+	// A named funnel (made through the API or MCP) is shown instead of the plain one, so edit that one. Same order as queryDashboard.
+	const named = await c.env.DB.prepare(
+		'UPDATE site_funnels_v2 SET steps_json = ?2 WHERE id = (SELECT id FROM site_funnels_v2 WHERE site_id = ?1 ORDER BY is_default DESC, created_at ASC, id LIMIT 1)',
+	).bind(id, JSON.stringify(steps.length ? steps : DEFAULT_FUNNEL_STEPS)).run();
+	if (named.meta.changes) return c.json({ ok: true, steps });
 	await (steps.length === 0
 		? c.env.DB.prepare('DELETE FROM site_funnels WHERE site_id = ?').bind(id)
 		: c.env.DB.prepare('INSERT INTO site_funnels (site_id, steps_json) VALUES (?, ?) ON CONFLICT (site_id) DO UPDATE SET steps_json = excluded.steps_json').bind(id, JSON.stringify(steps))
@@ -291,20 +297,27 @@ statsRoute.post('/sites/:id/funnels', async (c) => {
 	const siteId = c.req.param('id');
 	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
-	const funnelId = parsed.output.id ?? crypto.randomUUID();
 	const steps = normalizeFunnelSteps(parsed.output.steps);
-	if (!parsed.output.id) {
-		const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM site_funnels_v2 WHERE site_id = ?').bind(siteId).first<{ n: number }>();
-		if ((count?.n ?? 0) >= 12) return c.json({ error: 'Maximum of 12 funnels per site reached.' }, 409);
+	if (parsed.output.id) {
+		const existing = await c.env.DB.prepare('SELECT 1 FROM site_funnels_v2 WHERE id = ? AND site_id = ?')
+			.bind(parsed.output.id, siteId).first();
+		if (!existing) return c.json({ error: 'Funnel not found.' }, 404);
+		await c.env.DB.batch([
+			...(parsed.output.isDefault ? [c.env.DB.prepare('UPDATE site_funnels_v2 SET is_default = 0 WHERE site_id = ?').bind(siteId)] : []),
+			c.env.DB.prepare('UPDATE site_funnels_v2 SET name = ?, steps_json = ?, is_default = ? WHERE id = ? AND site_id = ?')
+				.bind(parsed.output.name, JSON.stringify(steps), Number(parsed.output.isDefault), parsed.output.id, siteId),
+		]);
+		return c.json({ ok: true, id: parsed.output.id, name: parsed.output.name, isDefault: parsed.output.isDefault, steps }, 200);
 	}
-	const batch = [
+	const count = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM site_funnels_v2 WHERE site_id = ?').bind(siteId).first<{ n: number }>();
+	if ((count?.n ?? 0) >= 12) return c.json({ error: 'Maximum of 12 funnels per site reached.' }, 409);
+	const funnelId = crypto.randomUUID();
+	await c.env.DB.batch([
 		...(parsed.output.isDefault ? [c.env.DB.prepare('UPDATE site_funnels_v2 SET is_default = 0 WHERE site_id = ?').bind(siteId)] : []),
-		c.env.DB.prepare(
-			'INSERT INTO site_funnels_v2 (id, site_id, name, steps_json, is_default) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name, steps_json = excluded.steps_json, is_default = excluded.is_default WHERE site_funnels_v2.site_id = excluded.site_id',
-		).bind(funnelId, siteId, parsed.output.name, JSON.stringify(steps), Number(parsed.output.isDefault)),
-	];
-	await c.env.DB.batch(batch);
-	return c.json({ ok: true, id: funnelId, name: parsed.output.name, isDefault: parsed.output.isDefault, steps }, parsed.output.id ? 200 : 201);
+		c.env.DB.prepare('INSERT INTO site_funnels_v2 (id, site_id, name, steps_json, is_default) VALUES (?, ?, ?, ?, ?)')
+			.bind(funnelId, siteId, parsed.output.name, JSON.stringify(steps), Number(parsed.output.isDefault)),
+	]);
+	return c.json({ ok: true, id: funnelId, name: parsed.output.name, isDefault: parsed.output.isDefault, steps }, 201);
 });
 
 // POST /api/stats/sites/:id/funnels/:funnelId/delete
@@ -340,7 +353,18 @@ statsRoute.post('/sites/:id/secrets', async (c) => {
 		? c.env.DB.prepare('INSERT INTO site_secrets (site_id, gateway, secret) VALUES (?, ?, ?) ON CONFLICT (site_id, gateway) DO UPDATE SET secret = excluded.secret').bind(site, gateway, await encryptSiteSecret(c.env, site, gateway, secret))
 		: c.env.DB.prepare('DELETE FROM site_secrets WHERE site_id = ? AND gateway = ?').bind(site, gateway)
 	).run();
+	// A new secret has proved nothing yet, so its history starts over. Best-effort: a stale status must not fail the save.
+	await c.env.DB.prepare('DELETE FROM webhook_health WHERE site_id = ? AND gateway = ?').bind(site, gateway).run().catch(() => {});
 	return c.json({ ok: true });
+});
+
+// GET /api/stats/sites/:id/webhook-health - each payment provider's last verified webhook and last failure
+statsRoute.get('/sites/:id/webhook-health', async (c) => {
+	c.header('Cache-Control', 'private, no-store');
+	const { results } = await c.env.DB.prepare(
+		'SELECT gateway, last_event_at AS lastEventAt, last_event AS lastEvent, last_error_at AS lastErrorAt, last_error AS lastError FROM webhook_health WHERE site_id = ?',
+	).bind(c.req.param('id')).all();
+	return c.json({ health: results });
 });
 
 // POST /api/stats/sites/:id/share - turn the public revenue page on or off
@@ -365,7 +389,7 @@ const AdSpendBody = v.object({
 	siteId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
 	source: v.pipe(v.string(), v.minLength(1), v.maxLength(512)),
 	date: v.pipe(v.string(), v.isoDate()),
-	amountCents: v.pipe(v.number(), v.integer(), v.minValue(0)),
+	amountCents: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000_000)),
 });
 
 // POST /api/stats/ad-spend - daily spend per source (sets, not adds, so re-imports are safe)
@@ -389,6 +413,7 @@ statsRoute.post('/ad-spend/bulk', async (c) => {
 	const parsed = v.safeParse(AdSpendRows, await c.req.json().catch(() => null));
 	if (!parsed.success) return c.json({ error: 'Each row needs a date (YYYY-MM-DD), a source and an amount of 0 or more. Up to 2,000 rows.' }, 400);
 	const { siteId, rows } = parsed.output;
+	if (await limited(c.env.LOGIN_LIMITER, `bulk:ad:${siteId}`)) return c.json({ error: 'Too many bulk imports. Try again shortly.' }, 429);
 	const stmt = c.env.DB.prepare('INSERT INTO ad_spend (site_id, source, spend_date, amount_cents) VALUES (?, ?, ?, ?) ON CONFLICT (site_id, source, spend_date) DO UPDATE SET amount_cents = excluded.amount_cents');
 	await c.env.DB.batch(rows.map((r) => stmt.bind(siteId, r.source, r.date, r.amountCents)));
 	return c.json({ ok: true, saved: rows.length });
@@ -396,7 +421,7 @@ statsRoute.post('/ad-spend/bulk', async (c) => {
 
 const AnnotationBody = v.object({
 	siteId: v.pipe(v.string(), v.minLength(1), v.maxLength(64)),
-	at: v.pipe(v.number(), v.integer(), v.minValue(0)),
+	at: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(4_102_444_800)),
 	label: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(120)),
 });
 
@@ -492,8 +517,8 @@ const AlertBody = v.object({
 	name: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(80)),
 	target: v.pipe(v.string(), v.trim(), v.minLength(3), v.maxLength(1024)),
 	events: v.optional(v.pipe(v.array(v.picklist(ALERT_EVENTS)), v.minLength(1)), ['sale', 'digest']),
-	minAmountCents: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0)), 0),
-	digestWeekday: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(6)), 1),
+	minAmountCents: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000_000)), 0),
+	digestWeekday: v.optional(v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(6)), 1),
 });
 
 // GET /api/stats/sites/:id/alerts - configured alert channels (masked destinations only)
@@ -512,11 +537,16 @@ statsRoute.post('/sites/:id/alerts', async (c) => {
 	const siteId = c.req.param('id');
 	const site = await c.env.DB.prepare('SELECT site_id FROM sites WHERE site_id = ?').bind(siteId).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
+	const alertCount = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM site_alerts WHERE site_id = ?').bind(siteId).first<{ n: number }>();
+	if ((alertCount?.n ?? 0) >= 10) return c.json({ error: 'Maximum of 10 alert channels per site reached.' }, 409);
 	if (!hasSiteSecretsKey(c.env.SITE_SECRETS_KEY)) {
 		return c.json({ error: 'The server needs SITE_SECRETS_KEY to store alert credentials.' }, 503);
 	}
 	const checked = validateAlertTarget(parsed.output.channel, parsed.output.target);
 	if (!checked.ok) return c.json({ error: checked.error }, 400);
+	if (parsed.output.channel === 'webhook' && c.env.ENVIRONMENT === 'production' && !(await resolvesPublicly(new URL(checked.normalized.split('|')[0]!).hostname))) {
+		return c.json({ error: 'Webhook host must resolve to a public address.' }, 400);
+	}
 
 	const id = crypto.randomUUID();
 	const eventsCsv = [...new Set(parsed.output.events)].join(',');
@@ -554,7 +584,11 @@ statsRoute.post('/sites/:id/alerts/:alertId/delete', async (c) => {
 
 // POST /api/stats/sites/:id/alerts/:alertId/test
 statsRoute.post('/sites/:id/alerts/:alertId/test', async (c) => {
-	const result = await dispatchTestAlert(c.env, c.req.param('id'), c.req.param('alertId'));
+	const siteId = c.req.param('id');
+	if (await limited(c.env.LOGIN_LIMITER, `alert-test:${siteId}`)) {
+		return c.json({ error: 'Too many test alerts. Wait a minute and try again.' }, 429);
+	}
+	const result = await dispatchTestAlert(c.env, siteId, c.req.param('alertId'));
 	return result.ok ? c.json({ ok: true, status: result.status }) : c.json({ error: result.error || 'Alert delivery failed.', status: result.status }, 502);
 });
 
@@ -771,9 +805,12 @@ statsRoute.post('/sites/:id/ai-config', async (c) => {
 		return c.json({ error: 'The server needs SITE_SECRETS_KEY to store AI credentials.' }, 503);
 	}
 	const baseUrl = validateAiBaseUrl(parsed.output.baseUrl);
-	if (baseUrl === null) return c.json({ error: 'Custom base URL must be a public HTTPS URL.' }, 400);
+	if (baseUrl === null) return c.json({ error: 'Custom base URL must be a public HTTPS URL without port, query, or fragment.' }, 400);
+	if (baseUrl && c.env.ENVIRONMENT === 'production' && !(await resolvesPublicly(new URL(baseUrl).hostname))) {
+		return c.json({ error: 'Custom base URL must resolve to a public address.' }, 400);
+	}
 
-	// Preserve existing encrypted API key when user updates model or baseUrl without re-pasting key
+	// Preserve existing encrypted API key only when provider AND baseUrl are unchanged (prevents write-only key exfiltration via baseUrl swap).
 	let apiKey = parsed.output.apiKey || '';
 	if (!apiKey && parsed.output.provider !== 'workers-ai') {
 		const prevRow = await c.env.DB.prepare("SELECT secret FROM site_secrets WHERE site_id = ? AND gateway = 'ai:config'")
@@ -781,7 +818,7 @@ statsRoute.post('/sites/:id/ai-config', async (c) => {
 			.first<{ secret: string }>();
 		if (prevRow) {
 			const prev = JSON.parse(await decryptSiteSecret(c.env, siteId, 'ai:config', prevRow.secret).catch(() => '{}')) as Partial<AiConfig>;
-			if (prev.provider === parsed.output.provider && prev.apiKey) apiKey = prev.apiKey;
+			if (prev.provider === parsed.output.provider && (prev.baseUrl ?? '') === baseUrl && prev.apiKey) apiKey = prev.apiKey;
 		}
 		if (!apiKey) return c.json({ error: `Paste an API key for ${parsed.output.provider}.` }, 400);
 	}
@@ -844,8 +881,8 @@ const GscImportBody = v.object({
 			day: v.pipe(v.string(), v.isoDate()),
 			query: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(256)),
 			page: v.pipe(v.string(), v.trim(), v.minLength(1), v.maxLength(2048)),
-			clicks: v.pipe(v.number(), v.integer(), v.minValue(0)),
-			impressions: v.pipe(v.number(), v.integer(), v.minValue(0)),
+			clicks: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000)),
+			impressions: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(1_000_000_000)),
 			position: v.pipe(v.number(), v.minValue(0), v.maxValue(1000)),
 		})),
 		v.minLength(1),
@@ -858,6 +895,7 @@ statsRoute.post('/sites/:id/gsc/import', async (c) => {
 	const parsed = v.safeParse(GscImportBody, await c.req.json().catch(() => null));
 	if (!parsed.success) return c.json({ error: 'Provide 1 to 2,000 GSC rows with day (YYYY-MM-DD), query, page, clicks, impressions and position.' }, 400);
 	const siteId = c.req.param('id');
+	if (await limited(c.env.LOGIN_LIMITER, `bulk:gsc:${siteId}`)) return c.json({ error: 'Too many bulk imports. Try again shortly.' }, 429);
 	const site = await c.env.DB.prepare('SELECT 1 FROM sites WHERE site_id = ?').bind(siteId).first();
 	if (!site) return c.json({ error: 'Unknown site.' }, 404);
 	const normalizeGscPage = (raw: string) => {

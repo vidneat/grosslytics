@@ -6,12 +6,12 @@
 
 **Revenue analytics that counts what you keep.**
 
-Tie visits, blog posts, ads, and AI search referrals (ChatGPT, Perplexity, Claude, Gemini, Copilot) to verified payment webhooks—then rank every channel by **net profit after payment fees, refunds, ad spend, and LLM token COGS**. Cookie-free, 2.1 KB Brotli tracker, running on your own Cloudflare Workers and D1.
+Tie visits, blog posts, ads, and AI search referrals (ChatGPT, Perplexity, Claude, Gemini, Copilot) to verified payment webhooks—then rank every channel by **net profit after payment fees, refunds, ad spend, and LLM token COGS**. Cookie-free, 2.7 KB tracker, running on your own Cloudflare Workers and D1.
 
 [![GitHub stars](https://img.shields.io/github/stars/vidneat/grosslytics?style=flat&logo=github&label=Star)](https://github.com/vidneat/grosslytics/stargazers)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Runs on Cloudflare](https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
-![Tracker size](https://img.shields.io/badge/tracker-2.1%20KB-brightgreen)
+![Tracker size](https://img.shields.io/badge/tracker-2.7%20KB-brightgreen)
 ![No cookies](https://img.shields.io/badge/cookies-none-success)
 
 [**Live Demo**](https://grosslytics.com/app/demo) · [Website](https://grosslytics.com) · [Docs](https://grosslytics.com/docs/) · [Privacy Audit](PRIVACY_AUDIT.md) · [Self-Host Guide](DEPLOY.md) · [X (@grosslytics)](https://x.com/grosslytics)
@@ -35,7 +35,7 @@ Most analytics tools count pageviews. Payment dashboards count charges. Neither 
 - **AI Search, AI crawlers & unmasked "Direct":** Separates ChatGPT, Perplexity, Claude, Gemini, Copilot, 21 AI crawlers (GPTBot, ClaudeBot, PerplexityBot, GrokBot, DeepSeekBot, etc.), and in-app browsers.
 - **11 payment gateways + Payments REST API:** Signed webhooks for Stripe, Paddle, Polar, Dodo Payments, Razorpay, Cashfree, Gumroad, PayPal, RevenueCat, Lemon Squeezy, and Creem, plus `POST /api/payments` and `POST /api/payments/refund`.
 - **Auto-sync, CAPI, Alerts & Profit Guard:** OAuth/token sync for Google Search Console, Google Ads, and Meta Ads; Meta CAPI and Google Ads Offline Conversions; real-time sale/refund/anomaly/weekly-digest alerts (Slack, Discord, Telegram, Email, Webhook); 4-week same-weekday anomaly detection including AI COGS spikes.
-- **Daily rollups & 2.1 KB Brotli tracker:** `daily_site_rollups` keeps charts fast and survives event retention pruning. Tracker measures 2,148 bytes Brotli (4,125 bytes raw) with zero cookies, line-by-line [Privacy Audit](PRIVACY_AUDIT.md), click-ID capture, `identify()`, and drop-in migration from DataFast/DataBull/Plausible/Umami.
+- **Daily rollups & 2.7 KB tracker:** `daily_site_rollups` keeps charts fast and survives event retention pruning. Tracker is about 2.7 KB compressed as Cloudflare delivers it (4,595 bytes raw) with zero cookies, line-by-line [Privacy Audit](PRIVACY_AUDIT.md), click-ID capture, `identify()`, and drop-in migration from DataFast/DataBull/Plausible/Umami.
 - **25-tool MCP server & AI Profit Analyst:** Ask Claude Code, Cursor, Codex, or Windsurf over Streamable HTTP MCP (read + write tools) or chat with the grounded BYOK/Workers AI drawer inside `/app`.
 - **Runs on your Cloudflare account:** Workers, D1, Queues, and Durable Objects—free tier covers most small sites.
 
@@ -68,7 +68,7 @@ bun install
 bun run setup
 ```
 
-### Reproduce the 2.1 KB tracker build
+### Reproduce the tracker build
 
 ```bash
 bun install

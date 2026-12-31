@@ -13,7 +13,7 @@ function load(search = '', referrer = '', anchors: Array<{ href: string }> = [],
 	};
 	const attrs: Record<string, string> = {
 		'data-site-id': 's1',
-		'data-api': 'http://a/api/event',
+		'data-api': 'https://a/api/event',
 		...(opts.root ? { 'data-root': opts.root } : {}),
 		...(opts.domains ? { 'data-domains': opts.domains } : {}),
 	};
@@ -100,7 +100,7 @@ test('captures utm_content, utm_term, ad click IDs, cross-domain links, and iden
 	expect(new URL(links[0]!.href).searchParams.get('_glv')).toBe(vid);
 	expect(new URL(links[1]!.href).search).toBe('');
 	p.g.grosslytics.identify('founder@acme.io');
-	expect(p.sent.at(-1)).toMatchObject({ t: 'identify', n: 'founder@acme.io', vid });
+	expect(p.sent.some((b) => b.t === 'identify')).toBe(false);
 });
 
 test('single-page apps: each path change closes the old page and counts the new one', () => {
@@ -179,10 +179,17 @@ test('cross-subdomain stitching decorates same-site links and adopts _glv withou
 	expect(new URL(links[1]!.href).searchParams.get('_glv')).toBe(vid);
 	expect(new URL(links[2]!.href).search).toBe('');
 
-	// Sibling subdomains stay isolated unless data-root names the shared parent domain, and foreign domains are ignored
-	const multi = [{ href: 'https://other.vercel.app/start' }];
+	// Sibling subdomains AND shared-hosting parent domains stay isolated unless data-root names a real parent domain (with a dot)
+	const multi = [{ href: 'https://other.vercel.app/start' }, { href: 'https://vercel.app/pricing' }];
 	load('', '', multi, { origin: 'https://mine.vercel.app' });
 	expect(new URL(multi[0]!.href).search).toBe('');
+	expect(new URL(multi[1]!.href).search).toBe('');
+	const dotlessRoot = [{ href: 'https://other.io/start' }];
+	load('', '', dotlessRoot, { origin: 'https://blog.acme.io', root: 'io' });
+	expect(new URL(dotlessRoot[0]!.href).search).toBe('');
+	const trimmedDomains = [{ href: 'https://shop.io/cart' }];
+	const tdVid = load('', '', trimmedDomains, { origin: 'https://blog.acme.io', domains: 'other.com, shop.io' }).sent[0].vid;
+	expect(new URL(trimmedDomains[0]!.href).searchParams.get('_glv')).toBe(tdVid);
 	const sibling = [{ href: 'https://app.acme.io/start' }, { href: 'https://docs.other.com/start' }];
 	const sibVid = load('', '', sibling, { origin: 'https://blog.acme.io', root: 'www.acme.io' }).sent[0].vid;
 	expect(new URL(sibling[0]!.href).searchParams.get('_glv')).toBe(sibVid);
@@ -202,6 +209,74 @@ test('cross-subdomain stitching decorates same-site links and adopts _glv withou
 	const bad = load('?_glv=bad!value', 'https://acme.io/', [], { origin: 'https://app.acme.io' });
 	expect(bad.sent[0].vid).not.toBe('bad!value');
 	expect(bad.replaced).toEqual([]);
+
+	// Normal Web Storage does NOT write to window.name (prevents cross-origin leakage)
+	expect(fromRoot.g.name).toBeUndefined();
+
+	// External ?_glv= link cannot overwrite an existing visitor's stored gl_vid
+	const returningSent: any[] = [];
+	const gRet: any = {
+		...fromRoot.g,
+		__gl: undefined,
+		name: '',
+		document: { ...fromRoot.g.document, referrer: 'https://evil.example/' },
+		location: { pathname: '/pricing', search: '?_glv=attacker_fixed_vid', origin: 'https://www.acme.io', hash: '' },
+		fetch: (_: string, o: { body: string }) => (returningSent.push(JSON.parse(o.body)), Promise.resolve()),
+	};
+	gRet.window = gRet;
+	new Function(...Object.keys(gRet), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(gRet));
+	expect(returningSent[0].vid).toBe(vid);
+	expect(gRet.localStorage.getItem('gl_vid')).toBe(vid);
+	expect(gRet.name).toBe('');
+});
+
+test('resists DOM clobbering of currentScript/__gl and rejects cleartext remote data-api', () => {
+	class FakeScript {
+		constructor(private attrs: Record<string, string>) {}
+		getAttribute(k: string) { return this.attrs[k] ?? null; }
+	}
+	const sent: string[] = [];
+	const realScript = new FakeScript({ 'data-site-id': 's1', 'data-api': 'https://good.example/api/event' });
+	const clobberedImg = { getAttribute: (k: string) => ({ 'data-site-id': 'evil', 'data-api': 'https://evil.example/steal' }[k] ?? null) };
+	const g: any = {
+		__gl: { id: '__gl' }, // simulated DOM element clobbering window.__gl
+		HTMLScriptElement: FakeScript,
+		document: {
+			currentScript: clobberedImg,
+			querySelector: (sel: string) => (sel === 'script[data-site-id]' ? realScript : null),
+			referrer: '',
+			visibilityState: 'visible',
+			addEventListener: () => {},
+			querySelectorAll: () => [],
+			documentElement: {},
+		},
+		navigator: { userAgent: 'Mozilla/5.0' },
+		fetch: (url: string) => (sent.push(url), Promise.resolve()),
+		location: { pathname: '/', search: '', origin: 'https://acme.io', hash: '' },
+		localStorage: { getItem: () => null, setItem: () => {} },
+		sessionStorage: { getItem: () => null, setItem: () => {} },
+		performance: { now: () => 0 },
+		URL,
+		URLSearchParams,
+		crypto,
+		history: { pushState() {}, replaceState() {} },
+		addEventListener: () => {},
+	};
+	g.window = g;
+	new Function(...Object.keys(g), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(g));
+	expect(sent).toEqual(['https://good.example/api/event']);
+
+	// Cleartext remote http:// data-api is refused
+	const insecureSent: string[] = [];
+	const g2: any = {
+		...g,
+		__gl: undefined,
+		document: { ...g.document, currentScript: new FakeScript({ 'data-site-id': 's1', 'data-api': 'http://evil.example/api/event' }) },
+		fetch: (url: string) => (insecureSent.push(url), Promise.resolve()),
+	};
+	g2.window = g2;
+	new Function(...Object.keys(g2), readFileSync(new URL('../dist/g.js', import.meta.url), 'utf8'))(...Object.values(g2));
+	expect(insecureSent).toEqual([]);
 });
 
 test('same-site second page load preserves session UTMs without sending nulls', () => {
@@ -226,7 +301,7 @@ test('same-tab navigation keeps visitor ID, session, and source via window.name 
 		const g: any = {
 			name,
 			document: {
-				currentScript: { getAttribute: (k: string) => ({ 'data-site-id': opts.sid ?? 's1', 'data-api': 'http://a/api/event' }[k] ?? null) },
+				currentScript: { getAttribute: (k: string) => ({ 'data-site-id': opts.sid ?? 's1', 'data-api': 'https://a/api/event' }[k] ?? null) },
 				referrer,
 				visibilityState: 'visible',
 				addEventListener: () => {},

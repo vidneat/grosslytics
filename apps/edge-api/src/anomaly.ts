@@ -198,17 +198,26 @@ export async function evaluateSiteAnomalies(
 	return created;
 }
 
-/** Sweeps all sites in a database for anomalies (called by scheduled cron). */
+/** Sweeps sites in a database for anomalies (called by scheduled cron), paginating past 100 sites. */
 export async function runAnomalySweep(
 	env: Bindings,
 	db: D1Database = env.DB,
 	now = Math.floor(Date.now() / 1000),
 	fetchImpl: typeof fetch = fetch,
+	allowedSiteIds?: ReadonlySet<string>,
 ): Promise<number> {
-	const { results } = await db.prepare('SELECT site_id FROM sites LIMIT 100').all<{ site_id: string }>();
 	let total = 0;
-	for (const row of results) {
-		total += await evaluateSiteAnomalies(env, db, row.site_id, now, fetchImpl).catch(() => 0);
+	let after = '';
+	for (;;) {
+		const { results } = await db.prepare('SELECT site_id FROM sites WHERE site_id > ? ORDER BY site_id LIMIT 100')
+			.bind(after).all<{ site_id: string }>();
+		if (!results.length) break;
+		for (const row of results) {
+			if (allowedSiteIds && !allowedSiteIds.has(row.site_id)) continue;
+			total += await evaluateSiteAnomalies(env, db, row.site_id, now, fetchImpl).catch(() => 0);
+		}
+		if (results.length < 100) break;
+		after = results.at(-1)!.site_id;
 	}
 	return total;
 }

@@ -64,6 +64,15 @@ export async function verifyWebhook(
 
 	if (gateway === 'polar' || gateway === 'dodo') return verifyStandardWebhook(secret, body, headers, now);
 
+	if (gateway === 'kelviq') {
+		// Kelviq signs `${webhook-id}.${webhook-timestamp}.${body}` with raw secret as hex in `webhook-signature: v1,<hex>`.
+		const id = headers.get('webhook-id') || '';
+		const ts = headers.get('webhook-timestamp') || '';
+		const sig = headers.get('webhook-signature') || '';
+		if (!id || !fresh(Number(ts)) || !sig.startsWith('v1,')) return false;
+		return safeEqual(sig.slice(3).toLowerCase(), hex(await hmac(key, `${id}.${ts}.${body}`)));
+	}
+
 	if (gateway === 'cashfree') {
 		// base64 HMAC-SHA256 of timestamp (ms) + raw body
 		const ts = headers.get('x-webhook-timestamp') || '';
@@ -77,7 +86,7 @@ export async function verifyWebhook(
 		return !!auth && safeEqual(auth, secret.replace(/^Bearer\s+/i, ''));
 	}
 
-	if (gateway === 'paypal') return verifyPaypal(secret, body, headers);
+	if (gateway === 'paypal') return verifyPaypal(secret, body, headers, now);
 
 	if (gateway === 'lemonsqueezy') {
 		return safeEqual(headers.get('x-signature') || '', hex(await hmac(key, body)));
@@ -115,15 +124,16 @@ export async function verifyStandardWebhook(secret: string, body: string, header
  * PayPal signs with a certificate chain, so verification is PayPal's own verify-webhook-signature API.
  * The saved secret is "client_id:client_secret:webhook_id", with ":sandbox" appended for sandbox apps.
  */
-export function paypalSignature(headers: Headers) {
+export function paypalSignature(headers: Headers, now = Math.floor(Date.now() / 1000)) {
 	const auth_algo = headers.get('paypal-auth-algo');
 	const cert_url = headers.get('paypal-cert-url');
 	const transmission_id = headers.get('paypal-transmission-id');
 	const transmission_sig = headers.get('paypal-transmission-sig');
 	const transmission_time = headers.get('paypal-transmission-time');
 	if (auth_algo?.toLowerCase() !== 'sha256withrsa' || !cert_url || !transmission_id || !transmission_sig || !transmission_time) return null;
+	const transmittedAt = Date.parse(transmission_time);
 	if (!/^[\w-]{1,128}$/.test(transmission_id) || !/^[A-Za-z0-9+/]{4,1024}={0,2}$/.test(transmission_sig)
-		|| transmission_time.length > 64 || !Number.isFinite(Date.parse(transmission_time))) return null;
+		|| transmission_time.length > 64 || !Number.isFinite(transmittedAt) || Math.abs(now - transmittedAt / 1000) > TOLERANCE_SEC) return null;
 	try {
 		const cert = new URL(cert_url);
 		if (cert.protocol !== 'https:' || cert.username || cert.password || cert.port || cert.search || cert.hash
@@ -163,9 +173,9 @@ async function paypalAccessToken(base: string, clientId: string, clientSecret: s
 	return { key, token: auth.access_token };
 }
 
-async function verifyPaypal(secret: string, body: string, headers: Headers): Promise<boolean> {
+async function verifyPaypal(secret: string, body: string, headers: Headers, now = Math.floor(Date.now() / 1000)): Promise<boolean> {
 	const [clientId, clientSecret, webhookId, mode] = secret.split(':');
-	const signature = paypalSignature(headers);
+	const signature = paypalSignature(headers, now);
 	if (!clientId || !clientSecret || !webhookId || !signature) return false;
 	const base = mode === 'sandbox' ? 'https://api-m.sandbox.paypal.com' : 'https://api-m.paypal.com';
 	try {

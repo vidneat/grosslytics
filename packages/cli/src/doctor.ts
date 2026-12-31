@@ -1,4 +1,6 @@
 import pc from 'picocolors';
+import { stripTerminalControl } from './analytics.js';
+import { secureOrigin } from './install.js';
 
 export interface DoctorCheck {
 	id: string;
@@ -125,50 +127,69 @@ export async function runDoctor(
 		}
 	}
 
-	// 5. Authenticated API & payment webhook status (when token is provided)
-	const apiOrigin = opts.api?.replace(/\/$/, '') || (eventUrl ? new URL(eventUrl).origin : '');
-	if (apiOrigin && opts.token && detectedSiteId) {
-		try {
-			const res = await fetchImpl(`${apiOrigin}/api/stats/sites`, {
-				headers: { authorization: `Bearer ${opts.token}` },
-				signal: AbortSignal.timeout(8_000),
+	// 5. Authenticated API & payment webhook status (only against an explicitly configured HTTPS origin)
+	if (opts.token && detectedSiteId) {
+		if (!opts.api) {
+			checks.push({
+				id: 'api_auth',
+				status: 'warn',
+				title: 'Authenticated API check skipped',
+				detail: 'Credentials are never sent to origins discovered in webpage HTML.',
+				fix: 'Pass --api https://your-analytics-host or run `grosslytics login` to check webhooks and API auth.',
 			});
-			if (res.ok) {
-				const { sites } = (await res.json()) as { sites: Array<{ id: string; payments?: string[]; locked?: boolean }> };
-				const site = sites.find((s) => s.id === detectedSiteId);
-				if (!site) {
-					checks.push({ id: 'api_site', status: 'warn', title: 'Site registered in API', detail: `Site ${detectedSiteId} was not returned by /api/stats/sites.` });
-				} else {
-					const gateways = site.payments ?? [];
-					checks.push(
-						gateways.length > 0
-							? { id: 'webhooks', status: 'pass', title: 'Payment webhooks configured', detail: `Connected: ${gateways.join(', ')}` }
-							: { id: 'webhooks', status: 'warn', title: 'Payment webhooks configured', detail: 'No payment provider webhook secrets configured yet.', fix: 'Open /app -> Settings -> Payments or use POST /api/payments.' },
-					);
-					if (site.locked) {
-						const hasFooter = /href=["']https:\/\/grosslytics\.com\/?["']/i.test(html);
+		} else {
+			let apiOrigin = '';
+			try {
+				apiOrigin = secureOrigin(opts.api, true);
+			} catch (err) {
+				checks.push({ id: 'api_auth', status: 'fail', title: 'API origin uses HTTPS', detail: (err as Error).message });
+			}
+			if (apiOrigin) {
+				try {
+					const res = await fetchImpl(`${apiOrigin}/api/stats/sites`, {
+						redirect: 'error',
+						headers: { authorization: `Bearer ${opts.token}` },
+						signal: AbortSignal.timeout(8_000),
+					});
+					if (res.ok) {
+						const { sites } = (await res.json()) as { sites: Array<{ id: string; payments?: string[]; locked?: boolean }> };
+						const site = sites.find((s) => s.id === detectedSiteId);
+						if (!site) {
+							checks.push({ id: 'api_site', status: 'warn', title: 'Site registered in API', detail: `Site ${detectedSiteId} was not returned by /api/stats/sites.` });
+						} else {
+							const gateways = site.payments ?? [];
+							checks.push(
+								gateways.length > 0
+									? { id: 'webhooks', status: 'pass', title: 'Payment webhooks configured', detail: `Connected: ${gateways.join(', ')}` }
+									: { id: 'webhooks', status: 'warn', title: 'Payment webhooks configured', detail: 'No payment provider webhook secrets configured yet.', fix: 'Open /app -> Settings -> Payments or use POST /api/payments.' },
+							);
+							if (site.locked) {
+								const hasFooter = /href=["']https:\/\/grosslytics\.com\/?["']/i.test(html);
+								checks.push(
+									hasFooter
+										? { id: 'footer', status: 'warn', title: 'Free self-host footer verification', detail: 'Footer link found in HTML; click Verify in /app to unlock.' }
+										: { id: 'footer', status: 'fail', title: 'Free self-host footer verification', detail: 'Site dashboard is locked awaiting footer link.', fix: 'Add <a href="https://grosslytics.com" rel="sponsored">Powered by Grosslytics</a> to your footer.' },
+								);
+							}
+						}
+					} else if (res.status === 403) {
+						// Per-site read-only gl_pat_ cannot read /sites; verify via /dashboard instead
+						const dRes = await fetchImpl(`${apiOrigin}/api/stats/dashboard?siteId=${encodeURIComponent(detectedSiteId)}&range=24h`, {
+							redirect: 'error',
+							headers: { authorization: `Bearer ${opts.token}` },
+							signal: AbortSignal.timeout(8_000),
+						});
+						await dRes.body?.cancel();
 						checks.push(
-							hasFooter
-								? { id: 'footer', status: 'warn', title: 'Free self-host footer verification', detail: 'Footer link found in HTML; click Verify in /app to unlock.' }
-								: { id: 'footer', status: 'fail', title: 'Free self-host footer verification', detail: 'Site dashboard is locked awaiting footer link.', fix: 'Add <a href="https://grosslytics.com" rel="sponsored">Powered by Grosslytics</a> to your footer.' },
+							dRes.ok
+								? { id: 'api_auth', status: 'pass', title: 'API token verified', detail: `Read access confirmed for ${detectedSiteId}.` }
+								: { id: 'api_auth', status: 'fail', title: 'API token verified', detail: `Dashboard check returned HTTP ${dRes.status}.` },
 						);
 					}
+				} catch (err) {
+					checks.push({ id: 'api_auth', status: 'warn', title: 'API health check', detail: `Could not verify API: ${(err as Error).message}` });
 				}
-			} else if (res.status === 403) {
-				// Per-site read-only gl_pat_ cannot read /sites; verify via /dashboard instead
-				const dRes = await fetchImpl(`${apiOrigin}/api/stats/dashboard?siteId=${encodeURIComponent(detectedSiteId)}&range=24h`, {
-					headers: { authorization: `Bearer ${opts.token}` },
-					signal: AbortSignal.timeout(8_000),
-				});
-				await dRes.body?.cancel();
-				checks.push(
-					dRes.ok
-						? { id: 'api_auth', status: 'pass', title: 'API token verified', detail: `Read access confirmed for ${detectedSiteId}.` }
-						: { id: 'api_auth', status: 'fail', title: 'API token verified', detail: `Dashboard check returned HTTP ${dRes.status}.` },
-				);
 			}
-		} catch (err) {
-			checks.push({ id: 'api_auth', status: 'warn', title: 'API health check', detail: `Could not verify API: ${(err as Error).message}` });
 		}
 	}
 
@@ -178,11 +199,11 @@ export async function runDoctor(
 
 export function formatDoctorReport(report: DoctorReport): string {
 	const icon = (s: DoctorCheck['status']) => (s === 'pass' ? pc.green('✓') : s === 'warn' ? pc.yellow('!') : pc.red('✗'));
-	const lines: string[] = [pc.bold(`Grosslytics Doctor · ${report.domain}`), ''];
+	const lines: string[] = [pc.bold(`Grosslytics Doctor · ${stripTerminalControl(report.domain)}`), ''];
 	for (const c of report.checks) {
-		lines.push(`  ${icon(c.status)} ${pc.bold(c.title)}`);
-		lines.push(`    ${pc.dim(c.detail)}`);
-		if (c.fix) lines.push(`    ${pc.cyan(`Fix: ${c.fix}`)}`);
+		lines.push(`  ${icon(c.status)} ${pc.bold(stripTerminalControl(c.title))}`);
+		lines.push(`    ${pc.dim(stripTerminalControl(c.detail))}`);
+		if (c.fix) lines.push(`    ${pc.cyan(`Fix: ${stripTerminalControl(c.fix)}`)}`);
 	}
 	lines.push('');
 	lines.push(report.ok ? pc.green('All critical checks passed.') : pc.red('One or more critical checks failed.'));

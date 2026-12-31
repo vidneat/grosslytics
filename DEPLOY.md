@@ -269,9 +269,9 @@ Use `https://grosslytics.com/api/webhooks/<gateway>?siteId=<your site id>`. `sit
 
 | Gateway | URL suffix | Events to subscribe |
 |---|---|---|
-| Stripe | `/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice_payment.paid`, `charge.updated`, `refund.created`, `refund.updated`, `refund.failed` |
-| Razorpay | `/razorpay` | `payment.captured` |
-| Polar | `/polar` | `order.paid` |
+| Stripe | `/stripe` | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice_payment.paid`, `charge.updated`, `refund.created`, `refund.updated`, `refund.failed`, `charge.dispute.closed` |
+| Razorpay | `/razorpay` | `payment.captured`, `refund.processed`, `payment.dispute.lost`, `payment.dispute.won` |
+| Polar | `/polar` | `order.paid`, `refund.created`, `refund.updated`, `dispute.created`, `dispute.updated` |
 | Paddle | `/paddle` | `transaction.completed`, `adjustment.created`, `adjustment.updated` |
 
 Copy each signing secret into step 8. `invoice_payment.paid` connects modern Stripe invoice IDs to their PaymentIntent IDs so refunds can arrive in either order. For Stripe, select the individual refund events to track the final status of full and partial refunds. Import Stripe history to fill in actual fees and past refunds. Approved full Paddle refunds continue to use the existing refund flow.
@@ -313,7 +313,7 @@ Stats need your token. Without it you get `401`:
 curl -H "Authorization: Bearer $GROSSLYTICS_API_TOKEN" "https://grosslytics.com/api/stats?siteId=gl_live_abc123&model=linear"
 ```
 
-For webhooks, send a test event from each gateway's dashboard and check the `payments` table. You can also watch the live logs:
+For webhooks, send a test event from each gateway's dashboard and check the `payment_records` table. RevenueCat, Lemon Squeezy and Creem test events are not recorded as sales; **Settings → Payments** shows them as received. You can also watch the live logs:
 
 ```bash
 bunx wrangler tail grosslytics-edge-api

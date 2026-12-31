@@ -160,8 +160,9 @@ collectRoute.post('/', async (c) => {
 	const cf = c.get('collectorCf') || {};
 	const accepted = () => c.text('Accepted', 202, { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
 
-	// Crawler counts come from the authenticated server integration.
+	// Crawler counts come from the authenticated server integration; identity stitching requires a write key.
 	const eventType = beacon.t;
+	if (eventType === 'identify') return c.text('Use authenticated POST /api/payments/identify', 403);
 	if (eventType === 'ai_crawl' || crawlerOf(ua) || isBotRequest(ua, cf)) return accepted();
 
 	const { domain, open } = await siteGate(c.env, beacon.sid);
@@ -173,14 +174,7 @@ collectRoute.post('/', async (c) => {
 	if (await limited(c.env.INGEST_SITE_LIMITER, beacon.sid)) return accepted();
 
 	const vid = beacon.vid;
-	let path: string;
-	if (beacon.t === 'identify') {
-		const rawId = beacon.n.trim().toLowerCase();
-		if (!rawId) return accepted();
-		path = /^[a-f0-9]{64}$/.test(rawId) ? rawId : await hashToken(rawId);
-	} else {
-		path = beacon.t === 'goal' ? beacon.n : analyticsPath(beacon.n);
-	}
+	const path = beacon.t === 'goal' ? beacon.n : analyticsPath(beacon.n);
 	const ref = referrerHost(beacon.ref) || (/^[a-z0-9.-]+$/i.test(beacon.ref) ? beacon.ref : '');
 
 	// 3. Extract Cloudflare Edge Geolocation

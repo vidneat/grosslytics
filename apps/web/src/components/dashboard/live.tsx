@@ -9,7 +9,7 @@ import { SourceIcon, useMoney } from './ui';
 import { projectGeo, WORLD_LAND_PATH, WORLD_MAP_VIEWBOX } from './world-map-data';
 
 const ago = (s: number) => (s < 5 ? 'now' : s < 60 ? `${Math.floor(s)}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`);
-const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', lemonsqueezy: 'Lemon Squeezy', creem: 'Creem', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat', custom: 'Payments API' };
+const GATEWAY_LABEL: Record<string, string> = { stripe: 'Stripe', razorpay: 'Razorpay', paddle: 'Paddle', polar: 'Polar', dodo: 'Dodo Payments', kelviq: 'Kelviq', lemonsqueezy: 'Lemon Squeezy', creem: 'Creem', gumroad: 'Gumroad', paypal: 'PayPal', cashfree: 'Cashfree', revenuecat: 'RevenueCat', custom: 'Payments API' };
 export const gatewayLabel = (g: string) => GATEWAY_LABEL[g] ?? g;
 export const ATTRIBUTION_REASONS = {
 	no_visitor_id: 'The payment arrived without a visitor ID.',

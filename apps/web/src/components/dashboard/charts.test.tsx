@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MainChart, Milestones, ProfitBridge } from './charts';
 import { JourneyDrawer, LiveFeed } from './live';
 import { projectGeo, WORLD_LAND_PATH } from './world-map-data';
-import { CurrencyContext } from './ui';
+import { BarList, CurrencyContext, Delta } from './ui';
 
 test('independent purchase milestones handle empty and untracked-buyer counts without false drop-offs', () => {
 	for (const counts of [
@@ -91,4 +91,30 @@ test('LiveFeed renders Natural Earth vector world map with accurately projected 
 	expect(html).toContain('Live visitor map');
 	expect(html).toContain('Mumbai, IN: 1 visit');
 	expect(html).toContain('1 active');
+});
+
+test('a filter fades other rows only in the list it applies to', () => {
+	const list = (onPick?: () => void) => renderToStaticMarkup(
+		<BarList rows={[{ key: 'US', label: 'United States', visitors: 2, revenue: 200 }, { key: 'GB', label: 'United Kingdom', visitors: 1, revenue: 100 }]}
+			revenueLabel="Net" sortBy="revenue" onSort={() => {}} onPick={onPick} active="US" />,
+	);
+	expect(list(() => {}).match(/opacity-40/g)).toHaveLength(1);
+	expect(list()).not.toContain('opacity-40');
+});
+
+test('Delta points up when a loss becomes a profit, and down when a loss grows', () => {
+	const text = (now: number, before: number) => renderToStaticMarkup(<Delta now={now} before={before} />).replace(/<[^>]+>/g, '');
+	expect(text(100, -50)).toBe('300.0%up vs previous period');
+	expect(text(-100, -50)).toBe('100.0%down vs previous period');
+	expect(text(50, 100)).toBe('50.0%down vs previous period');
+});
+
+test('a visitors-only list shows no revenue and ranks by visitors', () => {
+	const html = renderToStaticMarkup(
+		<BarList rows={[{ key: '/a', label: '/a', visitors: 1, revenue: 0 }, { key: '/b', label: '/b', visitors: 5, revenue: 0 }]}
+			revenueLabel="Net" sortBy="revenue" onSort={() => {}} visitorsOnly />,
+	);
+	expect(html).not.toContain('$');
+	expect(html).not.toContain('Net');
+	expect(html.indexOf('/b')).toBeLessThan(html.indexOf('/a'));
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fetchReleaseAsset, latestRelease, RELEASE_ARCHIVE, RELEASES_URL, type ReleaseManifest } from '@grosslytics/shared/release';
 
@@ -152,12 +152,14 @@ export function noindex(host: string, dist: string): void {
 	writeFileSync(join(dist, 'robots.txt'), 'User-agent: *\nAllow: /\n');
 }
 
+export const WRANGLER_VERSION = '4.163.0';
+
 // Runs inside DIR by default, so a wrangler.toml in the user's own folder is never read or edited.
 // Quiet steps get no stdin: a prompt fails instead of waiting invisibly.
 // On Windows, Node 20.12+/22+ requires shell:true to invoke npx.cmd (CVE-2024-27980).
 export const wrangler = (args: string[], opts: { cwd?: string; input?: string; quiet?: boolean } = {}) => {
 	const isWin = process.platform === 'win32';
-	return execFileSync(isWin ? 'npx.cmd' : 'npx', ['--yes', 'wrangler@4', ...args], {
+	return execFileSync(isWin ? 'npx.cmd' : 'npx', ['--yes', `wrangler@${WRANGLER_VERSION}`, ...args], {
 		cwd: opts.cwd ?? DIR,
 		input: opts.input,
 		shell: isWin,
@@ -271,14 +273,33 @@ function unpackDownload(archive: Buffer, expectedVersion?: string): string {
 	return unpack(file, expectedVersion);
 }
 
+function assertRegularTree(dir: string): void {
+	for (const entry of readdirSync(dir)) {
+		const full = join(dir, entry);
+		const st = lstatSync(full);
+		if (st.isSymbolicLink() || (!st.isFile() && !st.isDirectory()) || (st.isFile() && st.nlink > 1)) {
+			throw new Error(`Unsafe archive entry rejected: ${entry}`);
+		}
+		if (st.isDirectory()) assertRegularTree(full);
+	}
+}
+
 /** Unpacks a release bundle into DIR/release and returns its version. */
 export function unpack(file: string, expectedVersion?: string): string {
+	const entries = execFileSync('tar', ['-tzf', file], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+	for (const entry of entries) {
+		const clean = entry.replace(/^\.\//, '');
+		if (clean.startsWith('/') || clean.includes('\\') || clean.split('/').includes('..')) {
+			throw new Error(`Unsafe archive path rejected: ${entry}`);
+		}
+	}
 	const release = join(DIR, 'release');
 	const staged = join(DIR, 'release-staging');
 	rmSync(staged, { recursive: true, force: true });
-	mkdirSync(staged);
+	mkdirSync(staged, { recursive: true });
 	try {
 		execFileSync('tar', ['-xzf', file, '-C', staged]);
+		assertRegularTree(staged);
 		for (const path of ['VERSION', 'migrate.sql', 'api/index.js', 'web/dist/_worker.js/index.js', 'web/dist/g.js', 'web/dist/c.js']) {
 			if (!existsSync(join(staged, path))) throw new Error(`The Grosslytics archive is missing ${path}.`);
 		}

@@ -13,19 +13,22 @@ const isDemo = rawDomain === 'demo';
 const validDomain = /^(?=.{1,253}$)(localhost|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,})$/.test(rawDomain);
 
 let publicRevenue: PublicRevenue | null = null;
+let busy = false;
 if (!isDemo && validDomain) {
 	const api = import.meta.env.PUBLIC_API_URL || (import.meta.env.DEV ? 'http://localhost:8787' : Astro.url.origin);
 	try {
 		const res = await fetch(`${api}/api/share/${encodeURIComponent(rawDomain)}`, {
 			signal: AbortSignal.timeout(3000),
 		});
+		busy = res.status === 429;
 		if (res.ok) publicRevenue = readPublicRevenue(await res.json());
 	} catch {
 		// The upstream public page is unavailable.
 	}
 }
 if (!isDemo) Astro.response.headers.set('Cache-Control', 'no-store');
-if (!isDemo && !publicRevenue) Astro.response.status = 404;
+// A 404 would tell search engines the page is gone.
+if (!isDemo && !publicRevenue) Astro.response.status = busy ? 429 : 404;
 
 const shareData = isDemo ? buildDemo('30d', 'first', 'net', []) : null;
 const publicNet = publicRevenue && publicRevenue.netRevenue !== null

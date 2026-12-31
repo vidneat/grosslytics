@@ -1,7 +1,7 @@
 import { queryDashboard, siteRange } from '@grosslytics/db-d1';
 import type { DashCustomRange, DashFilter, DashMode, DashModel, DashRange } from '@grosslytics/shared/dashboard';
 import { formatMoney } from '@grosslytics/shared/money';
-import { isPublicHostname } from './domains.js';
+import { isPublicHostname, resolvesPublicly } from './domains.js';
 import type { Bindings } from './env.js';
 import { decryptSiteSecret } from './site-secrets.js';
 
@@ -52,9 +52,43 @@ const DEFAULT_MODEL: Record<AiProvider, string> = {
 export function validateAiBaseUrl(raw?: string): string | null {
 	if (!raw?.trim()) return '';
 	try {
-		const u = new URL(raw.trim());
-		if (u.protocol !== 'https:' || u.username || u.password || !isPublicHostname(u.hostname)) return null;
-		return u.href.replace(/\/$/, '');
+		const trimmed = raw.trim();
+		if (/[?#]/.test(trimmed)) return null;
+		const u = new URL(trimmed);
+		if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash || !isPublicHostname(u.hostname)) return null;
+		return `${u.origin}${u.pathname}`.replace(/\/$/, '');
+	} catch {
+		return null;
+	}
+}
+
+async function readJsonBounded<T>(res: Response, maxBytes = 256 * 1024): Promise<T | null> {
+	if (!res.body) return null;
+	const reader = res.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel();
+				throw new Error('Upstream LLM response exceeded size limit.');
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const buf = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		buf.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	try {
+		return JSON.parse(new TextDecoder().decode(buf)) as T;
 	} catch {
 		return null;
 	}
@@ -117,31 +151,35 @@ export async function callLlm(
 			headers: { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
 			body: JSON.stringify({ model: cfg.model, max_tokens: 600, system, messages: [{ role: 'user', content: user }] }),
 		});
-		const data = (await res.json().catch(() => null)) as { content?: Array<{ text?: string }>; error?: { message?: string } } | null;
-		if (!res.ok) throw new Error(data?.error?.message || `Anthropic HTTP ${res.status}`);
+		const data = await readJsonBounded<{ content?: Array<{ text?: string }> }>(res);
+		if (!res.ok) throw new Error(`Anthropic HTTP ${res.status}`);
 		return (data?.content?.[0]?.text ?? '').trim();
 	}
 
 	if (cfg.provider === 'gemini') {
-		const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+		const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`;
 		const res = await fetchImpl(url, {
 			method: 'POST',
 			redirect: 'manual',
 			signal: AbortSignal.timeout(20_000),
-			headers: { 'content-type': 'application/json' },
+			headers: { 'content-type': 'application/json', 'x-goog-api-key': cfg.apiKey },
 			body: JSON.stringify({
 				systemInstruction: { parts: [{ text: system }] },
 				contents: [{ role: 'user', parts: [{ text: user }] }],
 				generationConfig: { maxOutputTokens: 600, temperature: 0.2 },
 			}),
 		});
-		const data = (await res.json().catch(() => null)) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; error?: { message?: string } } | null;
-		if (!res.ok) throw new Error(data?.error?.message || `Gemini HTTP ${res.status}`);
+		const data = await readJsonBounded<{ candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }>(res);
+		if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
 		return (data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '').trim();
 	}
 
 	// OpenAI-compatible (/v1/chat/completions)
-	const base = cfg.baseUrl ? cfg.baseUrl.replace(/\/$/, '') : 'https://api.openai.com/v1';
+	const base = cfg.baseUrl ? validateAiBaseUrl(cfg.baseUrl) : 'https://api.openai.com/v1';
+	if (!base) throw new Error('Invalid custom AI base URL.');
+	if (cfg.baseUrl && env.ENVIRONMENT === 'production' && !(await resolvesPublicly(new URL(base).hostname))) {
+		throw new Error('Custom AI base URL must resolve to a public address.');
+	}
 	const res = await fetchImpl(`${base}/chat/completions`, {
 		method: 'POST',
 		redirect: 'manual',
@@ -154,8 +192,8 @@ export async function callLlm(
 			messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
 		}),
 	});
-	const data = (await res.json().catch(() => null)) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } } | null;
-	if (!res.ok) throw new Error(data?.error?.message || `LLM HTTP ${res.status}`);
+	const data = await readJsonBounded<{ choices?: Array<{ message?: { content?: string } }> }>(res);
+	if (!res.ok) throw new Error(`LLM HTTP ${res.status}`);
 	return (data?.choices?.[0]?.message?.content ?? '').trim();
 }
 

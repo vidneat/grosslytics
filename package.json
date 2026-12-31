@@ -29,7 +29,8 @@
     "export:community": "bun scripts/export-community.ts --verify"
   },
   "overrides": {
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.0",

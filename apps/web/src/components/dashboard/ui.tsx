@@ -44,7 +44,8 @@ export function SourceIcon({ icon, label, size = 16 }: { icon?: string; label: s
 /** Percent change chip. `goodWhenUp` flips the colour for metrics where down is good. */
 export function Delta({ now, before, goodWhenUp = true }: { now: number; before: number; goodWhenUp?: boolean }) {
 	if (!before) return null;
-	const pct = ((now - before) / before) * 100;
+	// Profit can be negative, and dividing by it would flip the direction.
+	const pct = ((now - before) / Math.abs(before)) * 100;
 	const up = pct >= 0;
 	const good = up === goodWhenUp;
 	const Icon = up ? ArrowUpRight : ArrowDownRight;
@@ -127,10 +128,13 @@ export function BarList(props: {
 	active?: string;
 	showIcons?: boolean;
 	limit?: number;
+	/** The rows have no revenue of their own, so show and rank visitors only. */
+	visitorsOnly?: boolean;
 }) {
 	const money = useMoney();
-	const rows = [...props.rows].sort((a, b) => b[props.sortBy] - a[props.sortBy]).slice(0, props.limit ?? 8);
-	const max = Math.max(...rows.map((r) => Math.max(0, r[props.sortBy])), 1);
+	const sortBy = props.visitorsOnly ? 'visitors' : props.sortBy;
+	const rows = [...props.rows].sort((a, b) => b[sortBy] - a[sortBy]).slice(0, props.limit ?? 8);
+	const max = Math.max(...rows.map((r) => Math.max(0, r[sortBy])), 1);
 	const totalRev = props.rows.reduce((sum, r) => sum + Math.max(0, r.revenue), 0);
 
 	// Highlight the single highest RPV row among qualifying rows (>= 10 visitors, positive revenue)
@@ -154,23 +158,28 @@ export function BarList(props: {
 	);
 
 	return (
-		<div className="tnum text-sm">
+		<div className="tnum @container text-sm">
 			<div className="flex items-center justify-end gap-2 px-3 pb-2 font-mono text-xs uppercase tracking-[0.05em] text-ink-3">
-				{head('visitors', 'Visitors')}
-				{head('revenue', props.revenueLabel)}
-				<span className="hidden w-[4.5rem] text-right sm:inline">Rev / vis</span>
+				{props.visitorsOnly ? <span className="w-[4.75rem] text-right">Visitors</span> : (
+					<>
+						{head('visitors', 'Visitors')}
+						{head('revenue', props.revenueLabel)}
+						<span className="hidden w-[4.5rem] text-right @min-[23rem]:inline">Rev / vis</span>
+					</>
+				)}
 				{props.onShareRow && <span className="w-7 shrink-0" aria-hidden="true" />}
 			</div>
 			<ul className="space-y-0.5">
 				{rows.map((r, idx) => {
 					const isActive = props.active === r.key;
-					const dim = props.active && !isActive;
+					// Tabs without onPick list another dimension than the active filter, so nothing there is unselected.
+					const dim = props.onPick && props.active && !isActive;
 					const ai = isAiCategory(r.note) || /\(ai\)/i.test(r.key);
 					const sharePct = totalRev > 0 && r.revenue > 0 ? Math.round((r.revenue / totalRev) * 100) : 0;
 					const rpv = r.revenue / Math.max(1, r.visitors);
 					const isBestRpv = bestRpvKey === r.key;
-					const barRatio = Math.max(0, r[props.sortBy]) / max;
-					const revSort = props.sortBy === 'revenue';
+					const barRatio = Math.max(0, r[sortBy]) / max;
+					const revSort = sortBy === 'revenue';
 					const barBg = revSort
 						? idx === 0 || ai
 							? 'color-mix(in srgb, var(--net) 16%, transparent)'
@@ -203,22 +212,26 @@ export function BarList(props: {
 											AI
 										</span>
 									) : (
-										r.note && <span className="hidden shrink-0 truncate font-mono text-[11px] text-ink-3 lg:inline">{r.note}</span>
+										r.note && <span className="hidden shrink-0 truncate font-mono text-[11px] text-ink-3 @lg:inline">{r.note}</span>
 									)}
 								</span>
 								<span className="relative w-[4.75rem] text-right text-ink-2">{compact(r.visitors)}</span>
-								<span className="relative flex w-[4.75rem] flex-col items-end leading-tight">
-									<span className="font-semibold text-ink">{money(r.revenue)}</span>
-									{revSort && sharePct >= 1 && (
-										<span className="font-mono text-[10px] text-ink-3">{sharePct}%</span>
-									)}
-								</span>
-								<span
-									className={`relative hidden w-[4.5rem] text-right sm:inline ${isBestRpv ? 'font-semibold text-accent' : 'text-ink-2'}`}
-									title={isBestRpv ? 'Highest revenue per visitor' : undefined}
-								>
-									{money(rpv, 2)}
-								</span>
+								{!props.visitorsOnly && (
+									<>
+										<span className="relative flex w-[4.75rem] flex-col items-end leading-tight">
+											<span className="font-semibold text-ink">{money(r.revenue)}</span>
+											{revSort && sharePct >= 1 && (
+												<span className="font-mono text-[10px] text-ink-3">{sharePct}%</span>
+											)}
+										</span>
+										<span
+											className={`relative hidden w-[4.5rem] text-right @min-[23rem]:inline ${isBestRpv ? 'font-semibold text-accent' : 'text-ink-2'}`}
+											title={isBestRpv ? 'Highest revenue per visitor' : undefined}
+										>
+											{money(rpv, 2)}
+										</span>
+									</>
+								)}
 							</button>
 							{props.onShareRow && (
 								<button
@@ -269,3 +282,5 @@ export function downloadCsv(name: string, rows: Array<Array<string | number>>) {
 	a.click();
 	URL.revokeObjectURL(a.href);
 }
+
+export const agoText = (s: number) => (s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`);

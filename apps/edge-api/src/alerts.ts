@@ -3,7 +3,7 @@ import { formatMoney } from '@grosslytics/shared/money';
 import { tzOffsetSec } from '@grosslytics/shared/attribution';
 import type { Bindings } from './env.js';
 import { sendTransactionalEmail } from './email-proof.js';
-import { isPublicHostname } from './domains.js';
+import { isPublicHostname, resolvesPublicly } from './domains.js';
 import { decryptSiteSecret } from './site-secrets.js';
 
 export const ALERT_CHANNELS = ['slack', 'telegram', 'discord', 'email', 'webhook'] as const;
@@ -40,6 +40,11 @@ export interface SaleAlertPayload {
 	isRenewal: boolean;
 	hoursToConvert: number;
 	customerEmailMasked?: string;
+	/** Refunds: what this refund gave back, out of what the customer paid (tax included). */
+	refundedCents?: number;
+	chargedCents?: number;
+	/** Set for a refund by amount, so each one on a sale is alerted. */
+	refundId?: string;
 }
 
 const enc = new TextEncoder();
@@ -54,6 +59,10 @@ function escapeHtml(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function escapeDiscord(text: string): string {
+	return text.replace(/[\\*_~`|<>[\]]/g, '\\$&');
+}
+
 /** Validates destination URL/token format per channel and rejects non-HTTPS or non-public targets. */
 export function validateAlertTarget(channel: AlertChannel, raw: string): { ok: true; normalized: string; masked: string } | { ok: false; error: string } {
 	const value = raw.trim();
@@ -62,7 +71,7 @@ export function validateAlertTarget(channel: AlertChannel, raw: string): { ok: t
 	if (channel === 'slack') {
 		try {
 			const u = new URL(value);
-			if (u.protocol !== 'https:' || !/^hooks\.slack(?:-gov)?\.com$/.test(u.hostname) || !u.pathname.startsWith('/services/')) {
+			if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^hooks\.slack(?:-gov)?\.com$/.test(u.hostname) || !u.pathname.startsWith('/services/')) {
 				return { ok: false, error: 'Use a Slack Incoming Webhook URL (https://hooks.slack.com/services/…).' };
 			}
 			return { ok: true, normalized: u.href, masked: `${u.hostname}/…/${value.slice(-4)}` };
@@ -74,7 +83,7 @@ export function validateAlertTarget(channel: AlertChannel, raw: string): { ok: t
 	if (channel === 'discord') {
 		try {
 			const u = new URL(value);
-			if (u.protocol !== 'https:' || !/^(?:canary\.|ptb\.)?discord(?:app)?\.com$/.test(u.hostname) || !u.pathname.startsWith('/api/webhooks/')) {
+			if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(?:canary\.|ptb\.)?discord(?:app)?\.com$/.test(u.hostname) || !u.pathname.startsWith('/api/webhooks/')) {
 				return { ok: false, error: 'Use a Discord webhook URL (https://discord.com/api/webhooks/…).' };
 			}
 			return { ok: true, normalized: u.href, masked: `${u.hostname}/…/${value.slice(-4)}` };
@@ -107,8 +116,9 @@ export function validateAlertTarget(channel: AlertChannel, raw: string): { ok: t
 	const rawUrl = pipe === -1 ? value : value.slice(0, pipe).trim();
 	const secret = pipe === -1 ? '' : value.slice(pipe + 1).trim();
 	try {
+		if (rawUrl.includes('#')) return { ok: false, error: 'Webhook URL must be a public https:// endpoint.' };
 		const u = new URL(rawUrl);
-		if (u.protocol !== 'https:' || u.username || u.password || !isPublicHostname(u.hostname)) {
+		if (u.protocol !== 'https:' || u.username || u.password || u.port || u.hash || !isPublicHostname(u.hostname)) {
 			return { ok: false, error: 'Webhook URL must be a public https:// endpoint.' };
 		}
 		if (secret && secret.length < 8) {
@@ -157,13 +167,13 @@ async function deliverToChannel(
 			signal: AbortSignal.timeout(5000),
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
-				text: `${content.title} — ${content.summary}`,
+				text: `${escapeHtml(content.title)} — ${escapeHtml(content.summary)}`,
 				blocks: [
 					{ type: 'header', text: { type: 'plain_text', text: content.title.slice(0, 150) } },
-					{ type: 'section', text: { type: 'mrkdwn', text: content.summary } },
+					{ type: 'section', text: { type: 'mrkdwn', text: escapeHtml(content.summary) } },
 					{
 						type: 'section',
-						fields: content.fields.slice(0, 10).map(([k, v]) => ({ type: 'mrkdwn', text: `*${k}*\n${v}` })),
+						fields: content.fields.slice(0, 10).map(([k, v]) => ({ type: 'mrkdwn', text: `*${escapeHtml(k)}*\n${escapeHtml(v)}` })),
 					},
 				],
 			}),
@@ -180,12 +190,13 @@ async function deliverToChannel(
 			signal: AbortSignal.timeout(5000),
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify({
-				content: content.title,
+				content: escapeDiscord(content.title),
+				allowed_mentions: { parse: [] },
 				embeds: [{
-					title: content.title.slice(0, 256),
-					description: content.summary,
+					title: escapeDiscord(content.title).slice(0, 256),
+					description: escapeDiscord(content.summary),
 					color: content.event === 'refund' ? 0xd94848 : 0x16a34a,
-					fields: content.fields.slice(0, 10).map(([name, value]) => ({ name, value, inline: true })),
+					fields: content.fields.slice(0, 10).map(([name, value]) => ({ name: escapeDiscord(name), value: escapeDiscord(value), inline: true })),
 					timestamp: new Date().toISOString(),
 				}],
 			}),
@@ -221,6 +232,9 @@ async function deliverToChannel(
 	const pipe = target.indexOf('|');
 	const url = pipe === -1 ? target : target.slice(0, pipe);
 	const secret = pipe === -1 ? '' : target.slice(pipe + 1);
+	if (env.ENVIRONMENT === 'production' && !(await resolvesPublicly(new URL(url).hostname))) {
+		return { ok: false, error: 'Webhook host must resolve publicly.' };
+	}
 	const payload = JSON.stringify({ event: content.event, timestamp: Math.floor(Date.now() / 1000), data: content.json });
 	const headers: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'Grosslytics-Alerts/1.0' };
 	if (secret) {
@@ -245,15 +259,16 @@ function formatSaleContent(sale: SaleAlertPayload) {
 	const fee = formatMoney(sale.feeCents, cur, 2);
 	const net = formatMoney(sale.netCents, cur, 2);
 	const isRefund = sale.kind === 'refund';
+	const refunded = formatMoney(sale.refundedCents ?? sale.grossCents, cur, 2);
+	const charged = formatMoney(sale.chargedCents ?? sale.grossCents, cur, 2);
 	const title = isRefund
-		? `Refund on ${sale.domain}: -${gross}`
+		? `Refund on ${sale.domain}: -${refunded}`
 		: `${sale.isRenewal ? 'Renewal' : 'New sale'} on ${sale.domain}: ${net} net`;
 	const summary = isRefund
-		? `${sale.planName} (${sale.gateway}) was refunded.`
+		? `${refunded} of ${charged} was refunded on ${sale.planName} (${sale.gateway}).`
 		: `${gross} gross − ${fee} fees = ${net} kept via ${sale.gateway} (${sale.planName}).`;
 	const fields: Array<[string, string]> = [
-		['Net kept', net],
-		['Gross / Fees', `${gross} / ${fee}`],
+		...(isRefund ? [['Refunded', `${refunded} of ${charged}`]] : [['Net kept', net], ['Gross / Fees', `${gross} / ${fee}`]]) as Array<[string, string]>,
 		['First touch', sale.firstTouch],
 		['Last touch', sale.lastTouch],
 		['Gateway', sale.gateway],
@@ -284,7 +299,7 @@ export async function dispatchSaleAlert(
 		if (!subscribed.includes(sale.kind)) continue;
 		if (sale.kind === 'sale' && sale.grossCents < alert.min_amount_cents) continue;
 
-		const dedupKey = `${sale.kind}:${alert.id}:${sale.paymentId}`;
+		const dedupKey = `${sale.kind}:${alert.id}:${sale.paymentId}${sale.refundId ? `:${sale.refundId}` : ''}`;
 		const claimed = await env.DB.prepare(
 			"INSERT INTO alert_deliveries (dedup_key, site_id, alert_id, status, http_status) VALUES (?, ?, ?, 'failed', 0) ON CONFLICT DO NOTHING",
 		).bind(dedupKey, siteId, alert.id).run();
@@ -296,8 +311,8 @@ export async function dispatchSaleAlert(
 			if (!secretRow) continue;
 			const target = await decryptSiteSecret(env, siteId, `alert:${alert.id}`, secretRow.secret);
 			const res = await deliverToChannel(env, alert.channel, target, content, fetchImpl);
-			await env.DB.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ?')
-				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey).run();
+			await env.DB.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ? AND site_id = ?')
+				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey, siteId).run();
 			if (res.ok) sent++;
 		} catch {
 			// Best-effort delivery; delivery row remains marked failed
@@ -306,26 +321,33 @@ export async function dispatchSaleAlert(
 	return sent;
 }
 
-/** Looks up a refunded payment by gateway reference and dispatches refund alerts best-effort. */
+/** Looks up a refunded payment by gateway reference and dispatches refund alerts best-effort. Without `refund`, the whole payment was refunded. */
 export async function dispatchRefundAlert(
 	env: Bindings,
 	siteId: string,
 	gateway: string,
 	referenceId: string,
-	fetchImpl: typeof fetch = fetch,
+	refund?: { id: string; amountCents: number },
 ): Promise<number> {
 	const row = await env.DB.prepare(
 		`SELECT p.payment_id, p.gross_amount_cents, p.fee_amount_cents, p.net_amount_cents, p.currency, p.plan_name,
-		 p.first_touch_source, p.last_touch_source, p.country, p.is_renewal, p.time_to_convert_hours, p.customer_email_masked, s.domain
+		 p.first_touch_source, p.last_touch_source, p.country, p.is_renewal, p.time_to_convert_hours, p.customer_email_masked, s.domain,
+		 COALESCE(a.charged_cents, p.gross_amount_cents) AS charged_cents,
+		 COALESCE((SELECT SUM(amount_cents) FROM payment_partial_refunds pr WHERE pr.site_id = p.site_id AND pr.gateway = p.gateway AND pr.payment_id = p.payment_id), 0) AS ledger_cents
 		 FROM payment_records p JOIN sites s ON s.site_id = p.site_id
+		 LEFT JOIN payment_audit a ON a.site_id = p.site_id AND a.gateway = p.gateway AND a.payment_id = p.payment_id
 		 LEFT JOIN payment_references r ON r.site_id = p.site_id AND r.gateway = p.gateway AND r.payment_id = p.payment_id
 		 WHERE p.site_id = ? AND p.gateway = ? AND (p.payment_id = ? OR r.reference_id = ?) LIMIT 1`,
 	).bind(siteId, gateway, referenceId, referenceId).first<{
 		payment_id: string; gross_amount_cents: number; fee_amount_cents: number; net_amount_cents: number; currency: string;
 		plan_name: string | null; first_touch_source: string; last_touch_source: string; country: string | null;
-		is_renewal: number; time_to_convert_hours: number; customer_email_masked: string | null; domain: string;
+		is_renewal: number; time_to_convert_hours: number; customer_email_masked: string | null; domain: string; charged_cents: number; ledger_cents: number;
 	}>();
 	if (!row) return 0;
+	// A full refund or dispute after a partial refund only takes back what was left. The ledger already holds this refund, except for Stripe.
+	const left = row.charged_cents - Math.max(0, row.ledger_cents - (refund?.amountCents ?? 0));
+	const refundedCents = Math.min(refund?.amountCents ?? left, left);
+	if (refundedCents <= 0) return 0;
 	return dispatchSaleAlert(env, siteId, {
 		kind: 'refund',
 		paymentId: row.payment_id,
@@ -342,7 +364,10 @@ export async function dispatchRefundAlert(
 		isRenewal: Boolean(row.is_renewal),
 		hoursToConvert: row.time_to_convert_hours,
 		customerEmailMasked: row.customer_email_masked ?? undefined,
-	}, fetchImpl);
+		refundedCents,
+		chargedCents: row.charged_cents,
+		refundId: refund?.id,
+	});
 }
 
 /** Dispatches an Autonomous Profit Guard anomaly alert to all enabled channels subscribed to `anomaly`. */
@@ -393,8 +418,8 @@ export async function dispatchAnomalyAlert(
 				fields,
 				json: incident as unknown as Record<string, unknown>,
 			}, fetchImpl);
-			await env.DB.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ?')
-				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey).run();
+			await env.DB.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ? AND site_id = ?')
+				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey, siteId).run();
 			if (res.ok) sent++;
 		} catch {}
 	}
@@ -443,15 +468,21 @@ export async function runWeeklyDigests(
 	db: D1Database = env.DB,
 	now = Math.floor(Date.now() / 1000),
 	fetchImpl: typeof fetch = fetch,
+	allowedSiteIds?: ReadonlySet<string>,
 ): Promise<number> {
 	const { results: rows } = await db.prepare(
-		"SELECT a.*, s.domain, COALESCE(s.timezone, 'UTC') AS timezone FROM site_alerts a JOIN sites s ON s.site_id = a.site_id WHERE a.enabled = 1 AND a.events_csv LIKE '%digest%'",
+		"SELECT a.*, s.domain, COALESCE(s.timezone, 'UTC') AS timezone FROM site_alerts a JOIN sites s ON s.site_id = a.site_id WHERE a.enabled = 1 AND a.events_csv LIKE '%digest%' ORDER BY a.created_at, a.id",
 	).all<AlertRow & { domain: string; timezone: string }>();
 	if (!rows.length) return 0;
 
+	// shortcut: caps one cron run at 40 outbound digest requests to stay inside Workers Free's 50-subrequest limit; fan out via queue at scale.
+	const MAX_DIGESTS_PER_RUN = 40;
 	let sent = 0;
+	let attempted = 0;
 	const siteDashCache = new Map<string, Awaited<ReturnType<typeof queryDashboard>>>();
 	for (const row of rows) {
+		if (allowedSiteIds && !allowedSiteIds.has(row.site_id)) continue;
+		if (attempted >= MAX_DIGESTS_PER_RUN) break;
 		const localSec = now + tzOffsetSec(row.timezone, now);
 		const localDate = new Date(localSec * 1000);
 		const weekday = localDate.getUTCDay(); // 0=Sun, 1=Mon...6=Sat
@@ -462,6 +493,7 @@ export async function runWeeklyDigests(
 			"INSERT INTO alert_deliveries (dedup_key, site_id, alert_id, status, http_status) VALUES (?, ?, ?, 'failed', 0) ON CONFLICT DO NOTHING",
 		).bind(dedupKey, row.site_id, row.id).run();
 		if (!claimed.meta.changes) continue;
+		attempted++;
 
 		try {
 			let d = siteDashCache.get(row.site_id);
@@ -496,8 +528,8 @@ export async function runWeeklyDigests(
 				},
 				fetchImpl,
 			);
-			await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ?')
-				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey).run();
+			await db.prepare('UPDATE alert_deliveries SET status = ?, http_status = ? WHERE dedup_key = ? AND site_id = ?')
+				.bind(res.ok ? 'sent' : 'failed', res.status ?? 0, dedupKey, row.site_id).run();
 			if (res.ok) sent++;
 		} catch {
 			// Best-effort digest delivery

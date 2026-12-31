@@ -154,18 +154,29 @@ export async function rollupSiteDays(
 	return dayList.length;
 }
 
-/** Daily cron rollup sweep: backfills 35 closed UTC days for new sites and refreshes the last 2 closed days thereafter. */
-export async function runDailyRollups(db: D1Database, now = Math.floor(Date.now() / 1000)): Promise<number> {
-	const { results } = await db
-		.prepare(
-			`SELECT s.site_id, EXISTS (SELECT 1 FROM daily_site_rollups r WHERE r.site_id = s.site_id LIMIT 1) AS has_rows
-			 FROM sites s LIMIT 100`,
-		)
-		.all<{ site_id: string; has_rows: number }>();
-
+/** Daily cron rollup sweep: backfills 35 closed UTC days for new sites and refreshes the last 2 closed days thereafter, oldest-updated first. */
+export async function runDailyRollups(
+	db: D1Database,
+	now = Math.floor(Date.now() / 1000),
+	allowedSiteIds?: ReadonlySet<string>,
+): Promise<number> {
 	let rolledDays = 0;
-	for (const row of results) {
-		rolledDays += await rollupSiteDays(db, row.site_id, { days: row.has_rows ? 2 : 35, now }).catch(() => 0);
+	let after = '';
+	for (;;) {
+		const { results } = await db
+			.prepare(
+				`SELECT s.site_id, EXISTS (SELECT 1 FROM daily_site_rollups r WHERE r.site_id = s.site_id LIMIT 1) AS has_rows
+				 FROM sites s WHERE s.site_id > ? ORDER BY s.site_id LIMIT 100`,
+			)
+			.bind(after)
+			.all<{ site_id: string; has_rows: number }>();
+		if (!results.length) break;
+		for (const row of results) {
+			if (allowedSiteIds && !allowedSiteIds.has(row.site_id)) continue;
+			rolledDays += await rollupSiteDays(db, row.site_id, { days: row.has_rows ? 2 : 35, now }).catch(() => 0);
+		}
+		if (results.length < 100) break;
+		after = results.at(-1)!.site_id;
 	}
 	return rolledDays;
 }

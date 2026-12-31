@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Copy, KeyRound, LockKeyhole, Plug } from 'lucide-react';
-import { apiFetch, DEFAULT_API, logout, saveConnection, trackerSnippet, type Connection, type SiteInfo } from './api';
+import { ArrowRight, Check, Copy, ExternalLink, KeyRound, Loader2, LockKeyhole, Plug, X } from 'lucide-react';
+import { apiFetch, DEFAULT_API, logout, saveConnection, trackerSnippet, type Connection, type SiteInfo, type WebhookHealth } from './api';
 import { FOOTER_SNIPPET } from '@grosslytics/shared/constants';
 import { REPORTING_CURRENCIES } from '@grosslytics/shared/money';
 import { copyText } from '../../lib/clipboard';
+import { GATEWAYS, VISITOR_ID_NOTE } from './gateway-guides';
+import { agoText } from './ui';
 
 // Password login needs the API on this site's own domain (the default deploy), so the session cookie is first-party.
 const SAME_ORIGIN_API = !import.meta.env?.PUBLIC_API_URL;
@@ -157,7 +159,8 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 		});
 	const addSite = () =>
 		run(async () => {
-			const s = await apiFetch<{ id: string; domain: string }>({ api, token }, '/api/stats/sites', { method: 'POST', body: JSON.stringify({ domain, currency, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) });
+			const cleanDomain = domain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+			const s = await apiFetch<{ id: string; domain: string }>({ api, token }, '/api/stats/sites', { method: 'POST', body: JSON.stringify({ domain: cleanDomain, currency, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) });
 			onConnect({ api, token, siteId: s.id });
 		});
 
@@ -167,7 +170,9 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 			<label className="block text-[13px] font-medium">
 				Verification code
 				<input className={`${field} mt-1`} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" maxLength={40} required autoFocus />
-				<span className="mt-1 block text-[12px] font-normal text-ink-3">Check your email for a code. It expires after 15 minutes.</span>
+				<span className="mt-1 block text-[12px] font-normal text-ink-3">
+					{email ? `Code sent to ${email}. ` : 'Check your email for a code. '}It expires after 15 minutes.
+				</span>
 			</label>
 			<button type="button" className="mt-2 text-[13px] text-accent hover:underline" disabled={busy} onClick={() => {
 				setCode('');
@@ -176,8 +181,28 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 		</div>
 	);
 	const needsSubscription = cloud && cloudActive === false;
+	const cloudOnboardingStep = cloud && (sites ? sites.length === 0 : mode === 'signup')
+		? !sites ? 1 : needsSubscription ? 2 : 3
+		: 0;
 	return (
 		<div className="mx-auto max-w-[460px] rounded-xl bg-card p-7 ring-1 ring-line">
+			{cloudOnboardingStep > 0 && (
+				<ol className="mb-5 flex items-center gap-2 border-b border-line pb-3.5 font-mono text-[11px]" aria-label="Cloud setup progress">
+					{(['Account', 'Plan', 'First site'] as const).map((label, i) => {
+						const step = i + 1;
+						const done = step < cloudOnboardingStep;
+						const current = step === cloudOnboardingStep;
+						return (
+							<li key={label} className={`flex items-center gap-1.5 ${i > 0 ? 'before:mr-0.5 before:text-ink-3 before:content-["→"]' : ''}`}>
+								<span className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold ${done ? 'bg-up text-on-accent' : current ? 'bg-accent text-on-accent' : 'bg-band text-ink-3 ring-1 ring-line'}`} aria-hidden="true">
+									{done ? '✓' : step}
+								</span>
+								<span className={current ? 'font-semibold text-ink' : done ? 'text-up' : 'text-ink-3'}>{label}</span>
+							</li>
+						);
+					})}
+				</ol>
+			)}
 			<div className="mb-5 flex items-center gap-3">
 				<span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/10 text-accent">
 					{mode === 'remote' ? <Plug size={20} aria-hidden="true" /> : <LockKeyhole size={20} aria-hidden="true" />}
@@ -341,17 +366,22 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 						</ul>
 					)}
 					{!needsSubscription && <form
-						className="flex flex-wrap gap-2"
+						className="space-y-2"
 						onSubmit={(e) => {
 							e.preventDefault();
 							addSite();
 						}}
 					>
-						<input className={field} placeholder="yourstartup.com" value={domain} onChange={(e) => setDomain(e.target.value.trim())} aria-label="Domain of the site to add" required />
-						<select className="rounded-xl bg-band px-3 py-2 text-[13px] ring-1 ring-line" value={currency} onChange={(e) => setCurrency(e.target.value)} aria-label="Reporting currency">
-							{REPORTING_CURRENCIES.map((code) => <option key={code}>{code}</option>)}
-						</select>
-						<button className="btn btn-primary shrink-0" disabled={busy}>Add site</button>
+						<div className="flex flex-wrap gap-2">
+							<input className={`${field} min-w-0 flex-1`} placeholder="yourstartup.com" value={domain} onChange={(e) => setDomain(e.target.value.trim())} aria-label="Domain of the site to add" required />
+							<select className="rounded-xl bg-band px-3 py-2 text-[13px] ring-1 ring-line" value={currency} onChange={(e) => setCurrency(e.target.value)} aria-label="Reporting currency">
+								{REPORTING_CURRENCIES.map((code) => <option key={code}>{code}</option>)}
+							</select>
+							<button className="btn btn-primary shrink-0" disabled={busy}>Add site</button>
+						</div>
+						{sites.length === 0 && (
+							<p className="text-[12px] text-ink-3">Choose your reporting currency — payments in other currencies convert automatically at purchase-date FX.</p>
+						)}
 					</form>}
 					<div className="flex items-center justify-between border-t border-line pt-3 text-[13px]">
 						{onCancel ? <button type="button" className="text-accent hover:underline" onClick={onCancel}>‹ Back to dashboard</button> : <span />}
@@ -360,13 +390,27 @@ export function Connect({ onConnect, initialError, start, onCancel, onSignOut, r
 				</div>
 			)}
 			{error && <p className="mt-3 text-[13px] text-down" role="alert">{error}</p>}
+			{/* Signed-out visitors only: owners must never be offered sample data */}
+			{!sites && !hasSession && !start && !remote && mode !== 'probe' && (
+				<p className="mt-5 text-center text-[13px]"><a href="/app/demo" className="text-ink-2 hover:underline">View sample data</a></p>
+			)}
 		</div>
 	);
 }
 
+function useCopied() {
+	const [copied, setCopied] = useState('');
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(''), 2000);
+		return () => clearTimeout(t);
+	}, [copied]);
+	return [copied, (text: string, id = '1') => copyText(text).then((ok) => ok && setCopied(id))] as const;
+}
+
 /** Free self-hosted installs: the dashboard stays shut until the site's homepage carries the footer link (the API enforces it; see footer.ts). */
 export function FooterGate({ conn, site, onVerified, onSwitch }: { conn: Connection; site: SiteInfo; onVerified: () => void; onSwitch: () => void }) {
-	const [copied, setCopied] = useState(false);
+	const [copied, copy] = useCopied();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
 	const verify = () => {
@@ -388,7 +432,7 @@ export function FooterGate({ conn, site, onVerified, onSwitch }: { conn: Connect
 			</p>
 			<div className="mt-3 flex items-start gap-2 rounded-xl bg-band p-3">
 				<code className="min-w-0 flex-1 break-all font-mono text-[12.5px] text-ink-2">{FOOTER_SNIPPET}</code>
-				<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copyText(FOOTER_SNIPPET).then(setCopied)}>
+				<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copy(FOOTER_SNIPPET)}>
 					<Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy'}
 				</button>
 			</div>
@@ -403,12 +447,129 @@ export function FooterGate({ conn, site, onVerified, onSwitch }: { conn: Connect
 	);
 }
 
+/** Dismissable 2-step first-run checklist inside /app/ so both Cloud and self-hosted owners reach live attributed revenue. */
+export function SetupChecklist({
+	siteId,
+	domain,
+	api,
+	hasVisits,
+	hasPayments,
+	awaitingSale = false,
+	onOpenPayments,
+	onOpenStripeImport,
+	onDismiss,
+}: {
+	siteId: string;
+	domain: string;
+	api: string;
+	hasVisits: boolean;
+	hasPayments: boolean;
+	/** No sale recorded yet, so payments are set up but unproven */
+	awaitingSale?: boolean;
+	onOpenPayments: () => void;
+	onOpenStripeImport: () => void;
+	onDismiss: () => void;
+}) {
+	const origin = typeof location === 'undefined' ? '' : location.origin;
+	const base = api || origin;
+	const snippet = trackerSnippet(siteId, base, DEFAULT_API === base || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/.test(base) ? origin : base);
+	const [copied, copy] = useCopied();
+	const done = (hasVisits ? 1 : 0) + (hasPayments ? 1 : 0);
+	const testHref = domain && !/^(localhost|127\.0\.0\.1|\[::1\])(?::|$)/.test(domain)
+		? `https://${domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')}/?utm_source=grosslytics_test`
+		: null;
+
+	return (
+		<section className="ledger-panel overflow-hidden" aria-label="Finish site setup">
+			<header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3">
+				<div className="flex flex-wrap items-center gap-2.5">
+					<span className="eyebrow text-accent">Quick setup</span>
+					<h2 className="text-[16px] font-semibold tracking-[-0.01em] text-ink">
+						{!hasVisits ? `Get ${domain} live in 2 steps` : `Visits are live — connect payments to see net revenue`}
+					</h2>
+					<span className="tnum rounded-full bg-band px-2 py-0.5 font-mono text-[11px] text-ink-2 ring-1 ring-line">{done} of 2 done</span>
+				</div>
+				<div className="flex items-center gap-3 text-[12.5px]">
+					<button type="button" onClick={onDismiss} className="inline-flex items-center gap-1 text-ink-3 hover:text-ink" aria-label="Dismiss setup checklist">
+						<X size={14} aria-hidden="true" />
+						<span className="max-sm:sr-only">Dismiss</span>
+					</button>
+				</div>
+			</header>
+
+			<ol className="divide-y divide-line">
+				<li className="px-5 py-4">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="flex items-center gap-2.5 text-[14.5px] font-semibold text-ink">
+							<span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-semibold ${hasVisits ? 'bg-up text-on-accent' : 'bg-accent text-on-accent'}`} aria-hidden="true">
+								{hasVisits ? <Check size={13} strokeWidth={3} /> : '1'}
+							</span>
+							{hasVisits ? 'Tracker installed — visits are arriving' : 'Add the 2.7 KB tracker to your site’s <head>'}
+						</span>
+						{!hasVisits && (
+							<span className="inline-flex items-center gap-1.5 font-mono text-[11.5px] text-accent" role="status">
+								<Loader2 size={12} className="animate-spin" aria-hidden="true" />
+								Waiting for first visit
+							</span>
+						)}
+					</div>
+					{!hasVisits && (
+						<div className="mt-3 space-y-2.5 pl-8">
+							<div className="flex items-start gap-2 rounded-xl bg-band p-3 ring-1 ring-line">
+								<code className="min-w-0 flex-1 break-all font-mono text-[12.5px] text-ink">{snippet}</code>
+								<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copy(snippet)}>
+									{copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+									{copied ? 'Copied' : 'Copy'}
+								</button>
+							</div>
+							<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-2">
+								{testHref && (
+									<a href={testHref} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-accent hover:underline">
+										Open test visit on {domain} <ExternalLink size={12} aria-hidden="true" />
+									</a>
+								)}
+								<span>Using CSP? Allow <code className="font-mono text-[12px]">{api.replace(/\/$/, '') || origin}</code> in <code className="font-mono text-[12px]">script-src</code> &amp; <code className="font-mono text-[12px]">connect-src</code>.</span>
+							</div>
+						</div>
+					)}
+				</li>
+
+				<li className="px-5 py-4">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<span className="flex items-center gap-2.5 text-[14.5px] font-semibold text-ink">
+							<span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-semibold ${hasPayments ? 'bg-up text-on-accent' : hasVisits ? 'bg-accent text-on-accent' : 'bg-band text-ink-3 ring-1 ring-line'}`} aria-hidden="true">
+								{hasPayments ? <Check size={13} strokeWidth={3} /> : '2'}
+							</span>
+							{hasPayments ? (awaitingSale ? 'Payment secret saved — see Settings → Payments for its first event' : 'Payments connected — net revenue is tracked') : 'Connect payments to attribute net revenue'}
+						</span>
+					</div>
+					{!hasPayments && (
+						<div className="mt-2.5 space-y-3 pl-8">
+							<p className="text-[13.5px] text-ink-2">
+								Connect a webhook (Stripe, Paddle, Polar, Lemon Squeezy, Razorpay, Dodo, and 6 more) so every sale shows net revenue after fees and which channel brought it.
+							</p>
+							<div className="flex flex-wrap items-center gap-3">
+								<button type="button" onClick={onOpenPayments} className={hasVisits ? 'btn btn-primary !py-1.5 !text-[13px]' : 'btn-ledger inline-flex items-center gap-1.5 !py-1.5 !text-[13px]'}>
+									Connect payment webhook <ArrowRight size={13} aria-hidden="true" />
+								</button>
+								<button type="button" onClick={onOpenStripeImport} className="text-[13px] text-accent hover:underline">
+									Or import past Stripe sales
+								</button>
+							</div>
+						</div>
+					)}
+				</li>
+			</ol>
+		</section>
+	);
+}
+
 /** The tracker snippet for the owner's site. */
 export function InstallSnippet({ siteId, api, inSettings = false }: { siteId: string; api: string; inSettings?: boolean }) {
 	const origin = typeof location === 'undefined' ? '' : location.origin;
 	const base = api || origin;
 	const snippet = trackerSnippet(siteId, base, DEFAULT_API === base || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/.test(base) ? origin : base);
-	const [copied, setCopied] = useState(false);
+	const [copied, copy] = useCopied();
 	return (
 		<section className="rounded-xl bg-card p-6 ring-1 ring-line" aria-label="Install the tracker">
 			<h2 className="text-[17px] font-semibold">{inSettings ? 'Tracker script' : "No visits yet. Add this to your site's <head>:"}</h2>
@@ -418,7 +579,7 @@ export function InstallSnippet({ siteId, api, inSettings = false }: { siteId: st
 				<button
 					type="button"
 					className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]"
-					onClick={() => copyText(snippet).then(setCopied)}
+					onClick={() => copy(snippet)}
 				>
 					<Copy size={13} aria-hidden="true" />
 					{copied ? 'Copied' : 'Copy'}
@@ -443,7 +604,7 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 	const [name, setName] = useState('');
 	const [fresh, setFresh] = useState<{ name: string; token: string } | null>(null);
 	const [crawlerKey, setCrawlerKey] = useState('');
-	const [copied, setCopied] = useState('');
+	const [copied, copy] = useCopied();
 	const [error, setError] = useState('');
 	const api = (conn.api || (typeof location === 'undefined' ? '' : location.origin)).replace(/\/$/, '');
 	const load = () =>
@@ -455,7 +616,6 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 		setError('');
 		fn().then(load, (e: Error) => setError(e.message));
 	};
-	const copy = (text: string, what: string) => copyText(text).then((ok) => ok && setCopied(what));
 	const mcpUrl = `${api}/api/mcp?site=${conn.siteId}`;
 	const mcpClaude = fresh ? `claude mcp add --transport http grosslytics "${mcpUrl}" --header "Authorization: Bearer ${fresh.token}"` : '';
 	const mcpJson = fresh ? JSON.stringify({ mcpServers: { grosslytics: { url: mcpUrl, headers: { Authorization: `Bearer ${fresh.token}` } } } }, null, 2) : '';
@@ -522,7 +682,6 @@ export function ApiTokens({ conn }: { conn: Connection }) {
 					act(async () => {
 						const r = await apiFetch<{ name: string; token: string }>(conn, '/api/stats/tokens', { method: 'POST', body: JSON.stringify({ siteId: conn.siteId, name }) });
 						setFresh(r);
-						setCopied('');
 						setName('');
 					});
 				}}
@@ -551,27 +710,53 @@ export function CloudBilling() {
 	return null;
 }
 
-const GATEWAYS = [
-	['stripe', 'Stripe', 'Developers → Webhooks → your endpoint → Signing secret (whsec_…)'],
-	['polar', 'Polar', 'Settings → Webhooks → the endpoint’s secret'],
-	['paddle', 'Paddle', 'Developer tools → Notifications → secret key'],
-	['razorpay', 'Razorpay', 'Settings → Webhooks → the secret you set'],
-	['cashfree', 'Cashfree', 'Developers → API keys → your client secret (Cashfree signs webhooks with it)'],
-	['gumroad', 'Gumroad', 'make up a long random key; it goes at the end of the ping URL as &key=…'],
-	['paypal', 'PayPal', 'client_id:client_secret:webhook_id from developer.paypal.com; add :sandbox for a sandbox app'],
-	['dodo', 'Dodo Payments', 'Developer → Webhooks → your endpoint → Signing secret (whsec_…)'],
-	['lemonsqueezy', 'Lemon Squeezy', 'Settings → Webhooks → your endpoint → Signing secret'],
-	['creem', 'Creem', 'Developers → Webhooks → your endpoint → Signing secret'],
-	['revenuecat', 'RevenueCat', 'Integrations → Webhooks → the Authorization header value you set'],
+/** Where each provider shows the secret to paste. */
+const SECRET_LOCATIONS = [
+	['stripe', 'Developers → Webhooks → your endpoint → Signing secret (whsec_…)'],
+	['polar', 'Settings → Webhooks → the endpoint’s secret'],
+	['paddle', 'Developer tools → Notifications → secret key'],
+	['razorpay', 'Settings → Webhooks → the secret you set'],
+	['cashfree', 'Developers → API keys → your client secret (Cashfree signs webhooks with it)'],
+	['gumroad', 'make up a long random key; it goes at the end of the ping URL as &key=…'],
+	['paypal', 'client_id:client_secret:webhook_id from developer.paypal.com; add :sandbox for a sandbox app'],
+	['dodo', 'Developer → Webhooks → your endpoint → Signing secret (whsec_…)'],
+	['kelviq', 'Developers → Webhooks → your endpoint → Signing secret'],
+	['lemonsqueezy', 'Settings → Webhooks → your endpoint → Signing secret'],
+	['creem', 'Developers → Webhooks → your endpoint → Signing secret'],
+	['revenuecat', 'Integrations → Webhooks → the Authorization header value you set'],
 ] as const;
 
-/** Per-site payment webhook secrets. Write-only: a saved secret is never shown again, only "Connected". */
+/** What a provider's webhooks have proved: "Connected" only after a verified event that no failure followed. */
+export function WebhookStatus({ saved, health }: { saved: boolean; health?: WebhookHealth | null }) {
+	// Self-hosted installs can keep secrets in the environment: those have health but no saved secret.
+	if (!saved && !health) return <span className="text-ink-3">Not connected</span>;
+	if (health === undefined) return <span className="text-ink-3">Secret saved</span>;
+	const pill = 'rounded-full px-2 py-0.5 text-[12px]';
+	if (health?.lastErrorAt && health.lastErrorAt > (health.lastEventAt ?? 0)) return <span className={`${pill} bg-down/10 text-down`}>Last webhook failed</span>;
+	if (health?.lastEventAt) return <span className={`${pill} bg-up/10 text-up`}>Connected</span>;
+	return <span className={`${pill} bg-band text-ink-2`}>Waiting for an event</span>;
+}
+
+/** Per-site payment webhook secrets. Write-only: a saved secret is never shown again, only its webhooks' status. */
 export function PaymentWebhooks({ conn, connected, onChange }: { conn: Connection; connected: string[]; onChange?: (connected: string[]) => void }) {
 	const [saved, setSaved] = useState(connected);
 	const [open, setOpen] = useState<string | null>(null);
 	const [secret, setSecret] = useState('');
 	const [error, setError] = useState('');
-	const [copied, setCopied] = useState('');
+	const [health, setHealth] = useState<WebhookHealth[] | null>(null);
+	const [healthError, setHealthError] = useState(false);
+	const [copied, copy] = useCopied();
+	const loadHealth = () =>
+		apiFetch<{ health: WebhookHealth[] }>(conn, `/api/stats/sites/${conn.siteId}/webhook-health`).then(
+			(r) => (setHealth(r.health), setHealthError(false)),
+			() => setHealthError(true),
+		);
+	// Reload on return to this tab: people send a test event from the provider's site and come back.
+	useEffect(() => {
+		loadHealth();
+		window.addEventListener('focus', loadHealth);
+		return () => window.removeEventListener('focus', loadHealth);
+	}, [conn.api, conn.siteId, conn.token]);
 	const api = (conn.api || (typeof location === 'undefined' ? '' : location.origin)).replace(/\/$/, '');
 	const save = (gateway: string, value: string) =>
 		apiFetch(conn, `/api/stats/sites/${conn.siteId}/secrets`, { method: 'POST', body: JSON.stringify({ gateway, secret: value }) }).then(
@@ -582,27 +767,33 @@ export function PaymentWebhooks({ conn, connected, onChange }: { conn: Connectio
 				setOpen(null);
 				setSecret('');
 				setError('');
+				loadHealth();
 			},
 			(e: Error) => setError(e.message),
 		);
+	const now = Date.now() / 1000;
 	return (
-		<section className="mx-auto mt-6 max-w-[640px] rounded-xl bg-card p-5 ring-1 ring-line" aria-label="Payment webhooks">
+		<section id="settings-payments" className="mx-auto mt-6 max-w-[640px] scroll-mt-20 rounded-xl bg-card p-5 ring-1 ring-line" aria-label="Payment webhooks">
 			<h2 className="flex items-center gap-2 text-[15px] font-semibold"><Plug size={15} aria-hidden="true" />Payments</h2>
-			<p className="mt-1 text-[13px] text-ink-2">In your payment provider, add a webhook to the URL below, then paste its signing secret here so Grosslytics can trust each sale.</p>
+			<p className="mt-1 text-[13px] text-ink-2">Choose your provider for its webhook URL, the events to turn on, and how to link sales to visitors.</p>
 			<ul className="mt-3 divide-y divide-line text-[13px]">
-				{GATEWAYS.map(([id, label, where]) => {
+				{SECRET_LOCATIONS.map(([id, secretWhere]) => {
+					const { label, where, events, link } = GATEWAYS[id];
+					const seen = health && (health.find((h) => h.gateway === id) ?? null);
 					// Gumroad can't sign pings, so its key travels in the URL
 					const url = `${api}/api/webhooks/${id}?siteId=${conn.siteId}${id === 'gumroad' ? `&key=${open === id && secret ? encodeURIComponent(secret) : 'YOUR_KEY'}` : ''}`;
 					return (
 						<li key={id} className="py-2.5">
 							<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 								<span className="font-medium">{label}</span>
-								{saved.includes(id) ? <span className="rounded-full bg-up/10 px-2 py-0.5 text-[12px] text-up">Connected</span> : <span className="text-ink-3">Not connected</span>}
+								<WebhookStatus saved={saved.includes(id)} health={health ? seen : undefined} />
 								<span className="ml-auto flex gap-3">
 									{saved.includes(id) && <button type="button" className="text-down hover:underline" onClick={() => confirm(`Remove the ${label} secret? Its webhooks will be rejected.`) && save(id, '')}>Remove</button>}
 									<button type="button" className="text-accent hover:underline" onClick={() => (setOpen(open === id ? null : id), setSecret(''), setError(''))}>{saved.includes(id) ? 'Replace secret' : 'Connect'}</button>
 								</span>
 							</div>
+							{seen?.lastEventAt && <p className="mt-1 break-words text-ink-2">Last event: {seen.lastEvent}, {agoText(now - seen.lastEventAt)}</p>}
+							{seen?.lastErrorAt && <p className="mt-1 break-words text-ink-2">Last error: {seen.lastError} ({agoText(now - seen.lastErrorAt)})</p>}
 							{open === id && (
 								<form
 									className="mt-2 space-y-2 rounded-xl bg-band p-3"
@@ -611,14 +802,17 @@ export function PaymentWebhooks({ conn, connected, onChange }: { conn: Connectio
 										save(id, secret);
 									}}
 								>
+									<p>1. In {label}, go to {where} and use this URL:</p>
 									<div className="flex items-start gap-2">
 										<code className="min-w-0 flex-1 break-all font-mono text-[12.5px] text-ink-2">{url}</code>
-										<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copyText(url).then((ok) => ok && setCopied(id))}>
+										<button type="button" className="btn btn-quiet shrink-0 !px-2 !py-1 !text-[13px]" onClick={() => copy(url, id)}>
 											<Copy size={13} aria-hidden="true" />{copied === id ? 'Copied' : 'Copy'}
 										</button>
 									</div>
-									<label className="block text-[12px] text-ink-2">
-										Signing secret ({where})
+									<p>2. Turn on: <span className="break-words font-mono text-[12.5px] text-ink-2">{events}</span></p>
+									<p>3. Link sales to visitors: <span className="text-ink-2">{link} {VISITOR_ID_NOTE}</span></p>
+									<label className="block">
+										4. Paste the secret <span className="text-ink-2">({secretWhere})</span>
 										<input className="mt-1 w-full rounded-lg bg-card px-3 py-2 font-mono text-[13px] ring-1 ring-line outline-none focus:ring-2 focus:ring-accent" value={secret} onChange={(e) => setSecret(e.target.value.trim())} type="password" autoComplete="off" required minLength={8} />
 									</label>
 									<button className="btn btn-primary !py-1.5 !text-[13px]">Save secret</button>
@@ -628,6 +822,7 @@ export function PaymentWebhooks({ conn, connected, onChange }: { conn: Connectio
 					);
 				})}
 			</ul>
+			{healthError && <p className="mt-2 text-[13px] text-ink-2" role="status">Couldn’t load the latest webhook status. <button type="button" className="text-accent hover:underline" onClick={loadHealth}>Try again</button></p>}
 			{error && <p className="mt-2 text-[13px] text-down" role="alert">{error}</p>}
 		</section>
 	);

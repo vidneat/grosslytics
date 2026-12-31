@@ -16,6 +16,7 @@ import type { PaymentGateway } from './types.js';
  * - PayPal: 3.49% + 49¢ (US checkout)
  * - Cashfree: 1.95% + 0¢ (India domestic)
  * - Dodo Payments: 4% + 40¢ (merchant of record, includes tax remittance)
+ * - Kelviq: 3.5% + 40¢ (merchant of record standard tier, used when mor_fee is not in webhook)
  * - RevenueCat: the store's cut comes with each event (takehome_percentage), so this default is unused
  */
 const GATEWAY_FEES: Record<PaymentGateway, { fixedCents: number; percentBps: number }> = {
@@ -28,6 +29,7 @@ const GATEWAY_FEES: Record<PaymentGateway, { fixedCents: number; percentBps: num
 	cashfree: { fixedCents: 0, percentBps: 195 },
 	revenuecat: { fixedCents: 0, percentBps: 0 },
 	dodo: { fixedCents: 40, percentBps: 400 },
+	kelviq: { fixedCents: 40, percentBps: 350 },
 	lemonsqueezy: { fixedCents: 50, percentBps: 500 },
 	creem: { fixedCents: 40, percentBps: 390 },
 	custom: { fixedCents: 0, percentBps: 0 },

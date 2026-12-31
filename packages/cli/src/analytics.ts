@@ -80,8 +80,18 @@ export async function fetchDashboard(
 	return (await res.json()) as DashboardData;
 }
 
+/** Strips ANSI/OSC terminal escape sequences and C0/C1 control characters from untrusted remote strings. */
+export function stripTerminalControl(s: string): string {
+	return s
+		.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+		.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+		.replace(/\u001b[@-Z\\-_]/g, '')
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+}
+
 const pad = (s: string, w: number, right = false) => {
-	const clean = s.length > w ? `${s.slice(0, Math.max(1, w - 1))}…` : s;
+	const safe = stripTerminalControl(s);
+	const clean = safe.length > w ? `${safe.slice(0, Math.max(1, w - 1))}…` : safe;
 	return right ? clean.padStart(w) : clean.padEnd(w);
 };
 
@@ -122,7 +132,7 @@ export function formatStatsReport(data: DashboardData, meta: { range: string; mo
 	if (aiSources.length) {
 		const aiRev = aiSources.reduce((sum, s) => sum + s.revenue, 0);
 		const aiVis = aiSources.reduce((sum, s) => sum + s.visitors, 0);
-		lines.push(`${pc.cyan('AI Search:')} ${aiVis.toLocaleString('en-US')} visitors · ${pc.bold(formatMoney(aiRev, c, 2))} kept (${aiSources.map((s) => s.label).slice(0, 4).join(', ')})`);
+		lines.push(`${pc.cyan('AI Search:')} ${aiVis.toLocaleString('en-US')} visitors · ${pc.bold(formatMoney(aiRev, c, 2))} kept (${aiSources.map((s) => stripTerminalControl(s.label)).slice(0, 4).join(', ')})`);
 		lines.push('');
 	}
 
@@ -139,8 +149,9 @@ export function formatSalesReport(data: DashboardData, limit = 10): string {
 	for (const s of rows) {
 		const dt = new Date(s.at * 1000).toISOString().slice(0, 16).replace('T', ' ');
 		const cur = s.currency ?? data.currency;
-		const net = s.refunded ? pc.red('REFUNDED') : pc.green(formatMoney(Math.max(0, (s.revenueAfterRefunds ?? s.gross) - s.fee), cur, 2));
-		lines.push(`  ${pad(dt, 16)} ${pad(s.email, 22)} ${pad(s.gateway, 12)} ${pad(net, 11, true)}  ${s.first} -> ${s.last}`);
+		const netRaw = s.refunded ? 'REFUNDED' : formatMoney(Math.max(0, (s.revenueAfterRefunds ?? s.gross) - s.fee), cur, 2);
+		const net = s.refunded ? pc.red(pad(netRaw, 11, true)) : pc.green(pad(netRaw, 11, true));
+		lines.push(`  ${pad(dt, 16)} ${pad(s.email, 22)} ${pad(s.gateway, 12)} ${net}  ${stripTerminalControl(s.first)} -> ${stripTerminalControl(s.last)}`);
 	}
 	return lines.join('\n');
 }
@@ -174,11 +185,11 @@ export async function streamLive(conn: { url: string; siteId: string; token: str
 				const ts = new Date().toTimeString().slice(0, 8);
 				if (msg.type === 'presence') {
 					const top = msg.recentVisitors?.[0];
-					const tail = top ? ` · latest: ${top.page} (${top.source || 'Direct'}, ${top.country || 'XX'})` : '';
+					const tail = top ? ` · latest: ${stripTerminalControl(String(top.page ?? ''))} (${stripTerminalControl(String(top.source || 'Direct'))}, ${stripTerminalControl(String(top.country || 'XX'))})` : '';
 					console.log(`${pc.dim(ts)}  ${pc.cyan(`${msg.onlineVisitors} online`)}${tail}`);
 				} else if (msg.type === 'sale') {
 					const net = formatMoney(msg.netAmountCents ?? 0, (msg.currency || 'USD').toUpperCase(), 2);
-					console.log(`${pc.dim(ts)}  ${pc.bgGreen(pc.black(' SALE '))} ${pc.bold(net)} net via ${msg.gateway} (${msg.firstTouchSource} -> ${msg.lastTouchSource})`);
+					console.log(`${pc.dim(ts)}  ${pc.bgGreen(pc.black(' SALE '))} ${pc.bold(net)} net via ${stripTerminalControl(String(msg.gateway ?? ''))} (${stripTerminalControl(String(msg.firstTouchSource ?? ''))} -> ${stripTerminalControl(String(msg.lastTouchSource ?? ''))})`);
 				}
 			} catch {}
 		});

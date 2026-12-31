@@ -5,12 +5,23 @@ import { analyticsPath } from '@grosslytics/shared/privacy';
 // Records what was clicked (a label, never typed text), clicks on things that do nothing ("dead"), and 3 fast clicks ("rage").
 const w = window as any;
 const d = document;
-const s = d.currentScript as HTMLScriptElement | null;
+const cs = d.currentScript;
+const s = cs && (typeof HTMLScriptElement < 'u' ? cs instanceof HTMLScriptElement : (cs as Element).tagName === 'SCRIPT' || !(cs as Element).tagName)
+	? (cs as HTMLScriptElement)
+	: null;
 const sid = s?.getAttribute('data-site-id');
+const safeApi = (raw: string) => {
+	if (!raw) return '';
+	if (raw[0] === '/' && raw[1] !== '/') return raw;
+	try {
+		const u = new URL(raw);
+		return u.protocol === 'https:' || (u.protocol === 'http:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) ? u.href : '';
+	} catch { return ''; }
+};
+const api = sid ? safeApi(s!.getAttribute('data-api') || (s!.src ? new URL(s!.src).origin : '') + '/api/event') : '';
 
-if (sid && !w.__glc && !navigator.webdriver) {
+if (sid && api && typeof w.__glc !== 'number' && !navigator.webdriver) {
 	w.__glc = 1;
-	const api = s!.getAttribute('data-api') || new URL(s!.src).origin + '/api/event';
 	const get = (st: () => Storage, k: string) => {
 		try {
 			return st().getItem(k);

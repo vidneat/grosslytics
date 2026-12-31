@@ -5,12 +5,15 @@ import { buildDemo } from '../../components/dashboard/demo';
 
 export const prerender = false;
 
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
 /** Rounded monthly net revenue from the site's public page, if published. */
 async function reportedNet(api: string, domain: string): Promise<string | null> {
 	if (domain.toLowerCase() === 'demo') {
 		const d = buildDemo('30d', 'first', 'net', []);
 		return formatMoney(d.totals.revenue, d.currency);
 	}
+	if (domain.length > 253 || !DOMAIN_RE.test(domain)) return null;
 	try {
 		const res = await fetch(`${api}/api/share/${encodeURIComponent(domain)}`, { signal: AbortSignal.timeout(3000) });
 		if (!res.ok) return null;
@@ -50,6 +53,8 @@ export const GET: APIRoute = async ({ params, url }) => {
 		status: 200,
 		headers: {
 			'Content-Type': 'image/svg+xml',
+			'Content-Security-Policy': "default-src 'none'; script-src 'none'; sandbox",
+			'X-Content-Type-Options': 'nosniff',
 			'Cache-Control': 'no-store',
 		},
 	});
